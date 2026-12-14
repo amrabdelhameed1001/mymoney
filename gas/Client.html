@@ -1,0 +1,1262 @@
+<script>
+  let APP_STATE = {
+    todayStr: '',
+    categories: [],
+    peopleList: [],
+    currencies: [],
+    hasGeminiKey: false,
+    drafts: [],
+    data: null
+  };
+
+  let recognition = null;
+  let isSpeechListening = false;
+  let mediaRecorder = null;
+  let audioChunks = [];
+  let isBlobRecording = false;
+  let filterTimer = null;
+
+  const LS_GAS_URL = 'mymoney_gas_url_v1';
+  const LS_TOKEN = 'mymoney_web_token_v1';
+
+  const CURRENCY_LABELS = {
+    EGP: 'جنيه (EGP)',
+    USD: 'دولار (USD)',
+    SAR: 'ريال (SAR)',
+    EUR: 'يورو (EUR)',
+    GOLD_24K: 'ذهب عيار 24 (g)',
+    GOLD_21K: 'ذهب عيار 21 (g)'
+  };
+
+  function isGasEnvironment() {
+    return typeof google !== 'undefined' && google.script && google.script.run;
+  }
+
+  function getStoredAuth() {
+    let url = localStorage.getItem(LS_GAS_URL) || window.__DEFAULT_GAS_URL__ || '';
+    let token = localStorage.getItem(LS_TOKEN) || '';
+
+    // Support one-click bookmarking via #token=... or ?token=...
+    const hash = window.location.hash || '';
+    const mTok = hash.match(/token=([^&]+)/);
+    const mUrl = hash.match(/url=([^&]+)/);
+    if (mTok) {
+      token = decodeURIComponent(mTok[1]);
+      localStorage.setItem(LS_TOKEN, token);
+    }
+    if (mUrl) {
+      url = decodeURIComponent(mUrl[1]);
+      localStorage.setItem(LS_GAS_URL, url);
+    }
+    if (mTok || mUrl) {
+      history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+    return { url: url, token: token };
+  }
+
+  function callBackend(action, args) {
+    return new Promise((resolve, reject) => {
+      if (isGasEnvironment() && window.__TRUSTED_HOST__) {
+        const runner = google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler((err) => reject(new Error(err && err.message ? err.message : String(err))));
+        const fn = runner[action];
+        if (!fn) {
+          reject(new Error('Unknown GAS RPC: ' + action));
+          return;
+        }
+        fn.apply(runner, args || []);
+        return;
+      }
+
+      const auth = getStoredAuth();
+      if (!auth.url || !auth.token) {
+        reject(new Error('AUTH_REQUIRED'));
+        return;
+      }
+
+      fetch(auth.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: action, args: args || [], token: auth.token }),
+        redirect: 'follow'
+      })
+        .then((r) => {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.json();
+        })
+        .then((data) => {
+          if (data && data.unauthorized) {
+            localStorage.removeItem(LS_TOKEN);
+            showAuthGate(data.error || 'رمز الدخول غير صحيح');
+            reject(new Error('UNAUTHORIZED'));
+            return;
+          }
+          resolve(data);
+        })
+        .catch((err) => reject(err));
+    });
+  }
+
+  window.addEventListener('DOMContentLoaded', () => {
+    const isGas = isGasEnvironment();
+    if (isGas && window.__TRUSTED_HOST__) {
+      showMainApp(false);
+      refreshAllData(true);
+      return;
+    }
+
+    const auth = getStoredAuth();
+    if (auth.url && auth.token) {
+      showMainApp(true);
+      refreshAllData(true);
+    } else {
+      showAuthGate('');
+    }
+  });
+
+  function showAuthGate(errMsg) {
+    document.getElementById('mainAppShell').style.display = 'none';
+    document.getElementById('authGate').style.display = 'block';
+    const auth = getStoredAuth();
+    document.getElementById('authGasUrl').value = auth.url || window.__DEFAULT_GAS_URL__ || '';
+    document.getElementById('authErrorMsg').textContent = errMsg || '';
+  }
+
+  function showMainApp(isExternal) {
+    document.getElementById('authGate').style.display = 'none';
+    document.getElementById('mainAppShell').style.display = 'block';
+    const logoutBtn = document.getElementById('btnLogoutExt');
+    if (logoutBtn) logoutBtn.style.display = isExternal ? 'inline-flex' : 'none';
+  }
+
+  function submitAuthLogin() {
+    const url = document.getElementById('authGasUrl').value.trim();
+    const token = document.getElementById('authTokenInput').value.trim();
+    const errEl = document.getElementById('authErrorMsg');
+    if (!url || !token) {
+      errEl.textContent = 'من فضلك أدخل رابط السكربت ورمز الدخول.';
+      return;
+    }
+    const btn = document.getElementById('btnAuthLogin');
+    btn.disabled = true;
+    btn.textContent = '⏳ جاري التحقق...';
+    errEl.textContent = '';
+
+    localStorage.setItem(LS_GAS_URL, url);
+    localStorage.setItem(LS_TOKEN, token);
+
+    callBackend('apiVerifyToken', [])
+      .then((res) => {
+        btn.disabled = false;
+        btn.textContent = '🔓 دخول وفتح المنصة';
+        if (res && res.ok) {
+          document.getElementById('authTokenInput').value = '';
+          showMainApp(true);
+          refreshAllData(true);
+        } else {
+          errEl.textContent = (res && res.error) || 'فشل التحقق.';
+        }
+      })
+      .catch((err) => {
+        btn.disabled = false;
+        btn.textContent = '🔓 دخول وفتح المنصة';
+        errEl.textContent = err.message === 'UNAUTHORIZED' ? 'رمز الدخول غير صحيح.' : 'تعذر الاتصال بالسكربت: ' + err.message;
+      });
+  }
+
+  function logoutExternalApp() {
+    localStorage.removeItem(LS_TOKEN);
+    showAuthGate('تم تسجيل الخروج من هذا الجهاز.');
+  }
+
+  function showToast(msg, type) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.className = 'toast show ' + (type || '');
+    setTimeout(() => { el.className = 'toast'; }, 3600);
+  }
+
+  function switchTab(tabId) {
+    document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+    document.getElementById('tab-' + tabId).classList.add('active');
+
+    document.querySelectorAll('.nav-btn, .mnav-btn').forEach((b) => b.classList.remove('active'));
+    document.querySelectorAll(`[onclick*="switchTab('${tabId}'"]`).forEach((b) => b.classList.add('active'));
+  }
+
+  function refreshAllData(initPeriod) {
+    const filters = initPeriod ? getDefaultMonthFilters() : collectDashboardFilters();
+    callBackend('apiGetInitialData', [filters])
+      .then((res) => {
+        if (!res || !res.ok) {
+          showToast('تعذر تحميل البيانات من الشيت', 'error');
+          return;
+        }
+        APP_STATE.data = res;
+        APP_STATE.todayStr = res.todayStr;
+        APP_STATE.categories = res.categories || [];
+        APP_STATE.peopleList = res.peopleList || [];
+        APP_STATE.currencies = res.currencies || ['EGP', 'USD', 'SAR', 'EUR', 'GOLD_24K', 'GOLD_21K'];
+        APP_STATE.hasGeminiKey = Boolean(res.hasGeminiKey);
+
+        document.getElementById('todayBadge').textContent = res.todayStr;
+        document.getElementById('geminiStatusBadge').textContent = res.hasGeminiKey ? 'مفعل ✅' : 'غير مفعل (المحرك المدمج نشط)';
+
+        populateFilterSelects(Boolean(initPeriod));
+        if (initPeriod) {
+          setQuickPeriod('all', true);
+        }
+        renderAllViews(res);
+      })
+      .catch((err) => {
+        if (err.message !== 'UNAUTHORIZED' && err.message !== 'AUTH_REQUIRED') {
+          showToast('خطأ في الاتصال: ' + err.message, 'error');
+        }
+      });
+  }
+
+  function getDefaultMonthFilters() {
+    return { startDate: '', endDate: '', type: 'الكل', category: 'الكل', currency: 'الكل', person: 'الكل', search: '' };
+  }
+
+  function populateFilterSelects(resetSelection) {
+    const catSel = document.getElementById('fltCategory');
+    const prevCat = resetSelection ? 'الكل' : (catSel.value || 'الكل');
+    catSel.innerHTML = '<option value="الكل">الكل</option>' +
+      APP_STATE.categories.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    catSel.value = prevCat;
+
+    const curSel = document.getElementById('fltCurrency');
+    const prevCur = resetSelection ? 'الكل' : (curSel.value || 'الكل');
+    curSel.innerHTML = '<option value="الكل">الكل</option>' +
+      APP_STATE.currencies.map((c) => `<option value="${esc(c)}">${esc(CURRENCY_LABELS[c] || c)}</option>`).join('');
+    curSel.value = prevCur;
+
+    const pplSel = document.getElementById('fltPerson');
+    const pplLedgerSel = document.getElementById('pplFilterSelect');
+    const prevFltPpl = resetSelection ? 'الكل' : (pplSel.value || 'الكل');
+    const prevLedPpl = resetSelection ? 'الكل' : (pplLedgerSel.value || 'الكل');
+
+    const pplOpts = '<option value="الكل">الكل</option>' +
+      APP_STATE.peopleList.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('');
+    pplSel.innerHTML = pplOpts;
+    pplLedgerSel.innerHTML = pplOpts;
+    pplSel.value = APP_STATE.peopleList.indexOf(prevFltPpl) >= 0 ? prevFltPpl : 'الكل';
+    pplLedgerSel.value = APP_STATE.peopleList.indexOf(prevLedPpl) >= 0 ? prevLedPpl : 'الكل';
+  }
+
+  function setQuickPeriod(mode, skipFetch) {
+    const today = APP_STATE.todayStr || new Date().toISOString().slice(0, 10);
+    const [y, m] = today.split('-').map(Number);
+    let s = '';
+    let e = today;
+
+    if (mode === 'this_month') {
+      s = `${y}-${String(m).padStart(2, '0')}-01`;
+    } else if (mode === 'last_month') {
+      let lm = m - 1, ly = y;
+      if (lm === 0) { lm = 12; ly -= 1; }
+      const lastDay = new Date(ly, lm, 0).getDate();
+      s = `${ly}-${String(lm).padStart(2, '0')}-01`;
+      e = `${ly}-${String(lm).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+    } else if (mode === 'last_90') {
+      const dt = new Date(today + 'T00:00:00Z');
+      dt.setUTCDate(dt.getUTCDate() - 90);
+      s = dt.toISOString().slice(0, 10);
+    } else if (mode === 'this_year') {
+      s = `${y}-01-01`;
+    } else {
+      s = '';
+      e = '';
+    }
+    document.getElementById('fltStart').value = s;
+    document.getElementById('fltEnd').value = e;
+    if (!skipFetch) applyDashboardFilters();
+  }
+
+  function collectDashboardFilters() {
+    return {
+      startDate: document.getElementById('fltStart').value,
+      endDate: document.getElementById('fltEnd').value,
+      type: document.getElementById('fltType').value || 'الكل',
+      category: document.getElementById('fltCategory').value || 'الكل',
+      currency: document.getElementById('fltCurrency').value || 'الكل',
+      person: document.getElementById('fltPerson').value || 'الكل',
+      search: document.getElementById('fltSearch').value || ''
+    };
+  }
+
+  function debounceFilter() {
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(applyDashboardFilters, 280);
+  }
+
+  function applyDashboardFilters() {
+    const filters = collectDashboardFilters();
+    callBackend('apiGetInitialData', [filters])
+      .then((res) => {
+        if (res && res.ok) {
+          APP_STATE.data = res;
+          renderAllViews(res);
+        }
+      })
+      .catch((err) => showToast('خطأ: ' + err.message, 'error'));
+  }
+
+  // ==============================================================
+  // VOICE RECORDING (Web Speech API ar-EG + MediaRecorder + File)
+  // ==============================================================
+  function toggleSpeechRecognition() {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      showToast('المتصفح لا يدعم Web Speech الفوري — استخدم تسجيل Gemini أو مايك الكيبورد.', 'error');
+      return;
+    }
+
+    if (isSpeechListening && recognition) {
+      recognition.stop();
+      return;
+    }
+
+    recognition = new SpeechRec();
+    recognition.lang = 'ar-EG';
+    recognition.interimResults = true;
+    recognition.continuous = false;
+
+    const btn = document.getElementById('btnSpeechMic');
+    const status = document.getElementById('micStatus');
+    const box = document.getElementById('voiceInput');
+    let finalTranscript = '';
+    let speechErrorShown = false;
+
+    recognition.onstart = () => {
+      isSpeechListening = true;
+      speechErrorShown = false;
+      btn.classList.add('recording');
+      status.textContent = '🎧 جاري الاستماع... اتكلم دلوقتي (مثال: صرفت 500 جنيه فواكه النهاردة)';
+    };
+
+    recognition.onresult = (event) => {
+      let interim = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const piece = event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          finalTranscript += piece + ' ';
+        } else {
+          interim += piece;
+        }
+      }
+      box.value = (finalTranscript + interim).trim();
+    };
+
+    recognition.onerror = (ev) => {
+      speechErrorShown = true;
+      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+        status.textContent = '⚠️ المتصفح أو إطار Google Apps Script منع الميكروفون. استخدم رابط GitHub Pages للميكروفون المباشر، أو اضغط داخل المربع واستخدم مايك الكيبورد.';
+        showToast('إذن الميكروفون مرفوض — استخدم رابط GitHub Pages أو مايك الكيبورد', 'error');
+      } else {
+        status.textContent = '⚠️ تعذر التقاط الصوت (' + ev.error + ') — يمكنك استخدام مايك الكيبورد أو الكتابة.';
+      }
+    };
+
+    recognition.onend = () => {
+      isSpeechListening = false;
+      btn.classList.remove('recording');
+      if (speechErrorShown) return;
+      const txt = box.value.trim();
+      if (txt) {
+        status.textContent = '✅ تم التقاط الصوت! جاري التحليل الذكي...';
+        analyzeCurrentText();
+      } else {
+        status.textContent = 'اضغط على الميكروفون وتكلم بحرية';
+      }
+    };
+
+    recognition.start();
+  }
+
+  function toggleAudioBlobRecording() {
+    const btn = document.getElementById('btnAudioBlob');
+    const status = document.getElementById('micStatus');
+
+    if (isBlobRecording && mediaRecorder) {
+      mediaRecorder.stop();
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast('الميكروفون غير متاح في هذا المتصفح.', 'error');
+      return;
+    }
+    navigator.mediaDevices.getUserMedia({ audio: true })
+      .then((stream) => {
+        audioChunks = [];
+        mediaRecorder = new MediaRecorder(stream);
+        mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) audioChunks.push(e.data); };
+        mediaRecorder.onstop = () => {
+          stream.getTracks().forEach((t) => t.stop());
+          isBlobRecording = false;
+          btn.textContent = '🔴 تسجيل صوتي (Gemini)';
+          btn.classList.remove('btn-danger');
+          const mimeType = mediaRecorder.mimeType || 'audio/webm';
+          const blob = new Blob(audioChunks, { type: mimeType });
+          sendAudioBlobToBackend(blob, mimeType);
+        };
+        mediaRecorder.start();
+        isBlobRecording = true;
+        btn.textContent = '⏹️ إيقاف وإرسال الصوت';
+        btn.classList.add('btn-danger');
+        status.textContent = '🔴 جاري تسجيل الصوت... اضغط إيقاف عند الانتهاء';
+      })
+      .catch((err) => {
+        showToast('لم يتم السماح بالوصول للميكروفون: ' + err.message, 'error');
+      });
+  }
+
+  function handleAudioFileUpload(input) {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    sendAudioBlobToBackend(file, file.type || 'audio/mp4', () => { input.value = ''; });
+  }
+
+  function sendAudioBlobToBackend(blob, mimeType, onDone) {
+    const status = document.getElementById('micStatus');
+    status.textContent = '⏳ جاري إرسال الصوت إلى Gemini لتحليله...';
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const base64 = reader.result.split(',')[1];
+      callBackend('apiParseAudioBlob', [base64, mimeType])
+        .then((res) => {
+          if (onDone) onDone();
+          if (!res || !res.ok) {
+            status.textContent = '⚠️ ' + (res ? res.error : 'تعذر تحليل الصوت');
+            showToast(res ? res.error : 'تعذر تحليل الصوت', 'error');
+            return;
+          }
+          document.getElementById('voiceInput').value = res.transcript || '';
+          loadDraftsFromParserResult(res);
+        })
+        .catch((err) => {
+          if (onDone) onDone();
+          status.textContent = 'خطأ: ' + err.message;
+        });
+    };
+    reader.readAsDataURL(blob);
+  }
+
+  function useSample(txt) {
+    document.getElementById('voiceInput').value = txt;
+    analyzeCurrentText();
+  }
+
+  function analyzeCurrentText() {
+    const txt = document.getElementById('voiceInput').value.trim();
+    if (!txt) {
+      showToast('من فضلك سجل صوتك أو اكتب جملة أولاً', 'error');
+      return;
+    }
+    const btn = document.getElementById('btnAnalyze');
+    btn.disabled = true;
+    btn.textContent = '⏳ جاري التحليل والبحث عن الأسعار...';
+    callBackend('apiParseVoiceText', [txt])
+      .then((res) => {
+        btn.disabled = false;
+        btn.textContent = '✨ تحليل وترجمة على الجداول';
+        if (!res || !res.ok) {
+          showToast(res ? res.error : 'تعذر التحليل', 'error');
+          return;
+        }
+        loadDraftsFromParserResult(res);
+      })
+      .catch((err) => {
+        btn.disabled = false;
+        btn.textContent = '✨ تحليل وترجمة على الجداول';
+        showToast('خطأ: ' + err.message, 'error');
+      });
+  }
+
+  function loadDraftsFromParserResult(res) {
+    APP_STATE.drafts = res.items || [];
+    document.getElementById('parserEngineBadge').textContent = res.engine || '';
+    document.getElementById('micStatus').textContent = '✅ راجع البيانات أدناه وعدّل أي خانة قبل الاعتماد والحفظ';
+    renderDraftCards();
+  }
+
+  function addEmptyDraftCard() {
+    const today = APP_STATE.todayStr || new Date().toISOString().slice(0, 10);
+    APP_STATE.drafts.push({
+      draftId: 'DRAFT-' + Date.now(),
+      type: 'مصروف',
+      item: '',
+      category: 'أخرى',
+      amount: 0,
+      currency: 'EGP',
+      date: today,
+      rate: 1,
+      egpValue: 0,
+      rateSource: 'ثابت (EGP)',
+      rateDateUsed: today,
+      person: '',
+      personDirection: 'له عليّ (أخدت منه / دفع عني)',
+      linkToPersonDebt: false,
+      notes: '',
+      rememberRule: false
+    });
+    renderDraftCards();
+  }
+
+  function clearVoiceDrafts() {
+    document.getElementById('voiceInput').value = '';
+    APP_STATE.drafts = [];
+    renderDraftCards();
+  }
+
+  function renderDraftCards() {
+    const sec = document.getElementById('draftsSection');
+    const container = document.getElementById('draftsContainer');
+    document.getElementById('draftsCount').textContent = APP_STATE.drafts.length;
+
+    if (APP_STATE.drafts.length === 0) {
+      sec.style.display = 'none';
+      container.innerHTML = '';
+      return;
+    }
+    sec.style.display = 'block';
+
+    container.innerHTML = APP_STATE.drafts.map((d, idx) => {
+      const isForeign = d.currency !== 'EGP';
+      const showPerson = d.type === 'أشخاص' || d.linkToPersonDebt || Boolean(d.person);
+
+      const typeOpts = ['مصروف', 'إيراد', 'أشخاص', 'تغيير عملة', 'ذهب واستثمار']
+        .map((t) => `<option value="${t}" ${d.type === t ? 'selected' : ''}>${t}</option>`).join('');
+
+      const catOpts = (APP_STATE.categories.length ? APP_STATE.categories : ['أخرى'])
+        .map((c) => `<option value="${esc(c)}" ${d.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('');
+
+      const curOpts = Object.keys(CURRENCY_LABELS)
+        .map((c) => `<option value="${c}" ${d.currency === c ? 'selected' : ''}>${CURRENCY_LABELS[c]}</option>`).join('');
+
+      const pplList = Array.from(new Set([...(APP_STATE.peopleList || []), d.person].filter(Boolean)));
+      const pplOpts = '<option value="">-- بدون شخص --</option>' +
+        pplList.map((p) => `<option value="${esc(p)}" ${d.person === p ? 'selected' : ''}>${esc(p)}</option>`).join('');
+
+      return `
+        <div class="draft-card">
+          <div class="draft-header">
+            <strong>بند رقم ${idx + 1}</strong>
+            <button class="btn btn-sm btn-danger" onclick="removeDraft(${idx})">✕ حذف</button>
+          </div>
+          <div class="grid-3">
+            <div class="field">
+              <label>النوع</label>
+              <select onchange="updateDraftField(${idx}, 'type', this.value, true)">${typeOpts}</select>
+            </div>
+            <div class="field">
+              <label>البيان / اسم الحاجة</label>
+              <input type="text" value="${esc(d.item)}" onchange="updateDraftField(${idx}, 'item', this.value)" />
+            </div>
+            <div class="field">
+              <label>التصنيف</label>
+              <select onchange="updateDraftField(${idx}, 'category', this.value)">${catOpts}</select>
+            </div>
+            <div class="field">
+              <label>المبلغ الأصلي</label>
+              <input type="number" step="any" value="${d.amount}" oninput="updateDraftAmount(${idx}, this.value)" dir="ltr" />
+            </div>
+            <div class="field">
+              <label>العملة / الذهب</label>
+              <select onchange="updateDraftCurrencyOrDate(${idx}, 'currency', this.value)">${curOpts}</select>
+            </div>
+            <div class="field">
+              <label>التاريخ (افتراضي اليوم)</label>
+              <input type="date" value="${d.date}" onchange="updateDraftCurrencyOrDate(${idx}, 'date', this.value)" dir="ltr" />
+            </div>
+          </div>
+
+          ${isForeign ? `
+          <div class="fx-banner">
+            <div>
+              🌐 <strong>سعر الصرف في تاريخ <span class="ltr">${d.date}</span>:</strong>
+              <span style="color:var(--muted);">(${esc(d.rateSource || 'بحث تلقائي')})</span>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <label style="font-size:0.8rem;">1 ${d.currency} =</label>
+              <input type="number" step="any" value="${d.rate}" style="width:95px; padding:5px; border-radius:7px; border:1px solid #d97706;" oninput="updateDraftRate(${idx}, this.value)" dir="ltr" />
+              <span>ج.م ⬅️ المقابل: <strong class="ltr" id="draftEgp_${idx}">${fmtNum(d.egpValue)} EGP</strong></span>
+              <button class="btn btn-sm btn-outline" onclick="refetchDraftRate(${idx})">🔄 بحث بالنت</button>
+            </div>
+          </div>` : ''}
+
+          <div class="person-box">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:${showPerson ? '8px' : '0'};">
+              <label style="font-size:0.84rem; font-weight:700; display:flex; align-items:center; gap:6px; cursor:pointer;">
+                <input type="checkbox" ${d.linkToPersonDebt || d.type === 'أشخاص' ? 'checked' : ''} onchange="toggleDraftPersonLink(${idx}, this.checked)" />
+                <span>👥 ربط هذا البند بكشف حساب شخص (له / عليه)</span>
+              </label>
+              <label style="font-size:0.82rem; display:flex; align-items:center; gap:5px; cursor:pointer;">
+                <input type="checkbox" ${d.rememberRule ? 'checked' : ''} onchange="updateDraftField(${idx}, 'rememberRule', this.checked)" />
+                <span>🧠 تذكر تصنيف هذه الكلمة تلقائياً مستقبلاً</span>
+              </label>
+            </div>
+            ${showPerson ? `
+            <div class="grid-3">
+              <div class="field">
+                <label>اختر الشخص</label>
+                <select onchange="updateDraftField(${idx}, 'person', this.value)">${pplOpts}</select>
+              </div>
+              <div class="field">
+                <label>أو اكتب اسم شخص جديد</label>
+                <input type="text" value="${esc(d.person)}" placeholder="اسم الشخص" onchange="updateDraftField(${idx}, 'person', this.value)" />
+              </div>
+              <div class="field">
+                <label>اتجاه الحساب</label>
+                <select onchange="updateDraftField(${idx}, 'personDirection', this.value)">
+                  <option value="له عليّ (أخدت منه / دفع عني)" ${d.personDirection && d.personDirection.indexOf('له') === 0 ? 'selected' : ''}>له عليّ (أخدت منه / دفع عني)</option>
+                  <option value="لي عليه (اديت له / دفعت عنه)" ${d.personDirection && d.personDirection.indexOf('لي') === 0 ? 'selected' : ''}>لي عليه (اديت له / دفعت عنه)</option>
+                </select>
+              </div>
+            </div>` : ''}
+          </div>
+
+          <div class="field" style="margin-top:8px;">
+            <label>ملاحظات إضافية (اختياري)</label>
+            <input type="text" value="${esc(d.notes)}" onchange="updateDraftField(${idx}, 'notes', this.value)" placeholder="أي تفاصيل إضافية..." />
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function removeDraft(idx) {
+    APP_STATE.drafts.splice(idx, 1);
+    renderDraftCards();
+  }
+
+  function updateDraftField(idx, field, val, rerender) {
+    APP_STATE.drafts[idx][field] = val;
+    if (field === 'type' && val === 'أشخاص') {
+      APP_STATE.drafts[idx].category = 'حسابات أشخاص';
+      if (!APP_STATE.drafts[idx].personDirection) {
+        APP_STATE.drafts[idx].personDirection = 'له عليّ (أخدت منه / دفع عني)';
+      }
+    }
+    if (rerender) renderDraftCards();
+  }
+
+  function toggleDraftPersonLink(idx, checked) {
+    APP_STATE.drafts[idx].linkToPersonDebt = checked;
+    if (checked && !APP_STATE.drafts[idx].personDirection) {
+      APP_STATE.drafts[idx].personDirection = 'له عليّ (أخدت منه / دفع عني)';
+    }
+    renderDraftCards();
+  }
+
+  function updateDraftAmount(idx, val) {
+    const d = APP_STATE.drafts[idx];
+    d.amount = Number(val) || 0;
+    d.egpValue = Math.round(d.amount * (Number(d.rate) || 1) * 100) / 100;
+    const el = document.getElementById('draftEgp_' + idx);
+    if (el) el.textContent = fmtNum(d.egpValue) + ' EGP';
+  }
+
+  function updateDraftRate(idx, val) {
+    const d = APP_STATE.drafts[idx];
+    d.rate = Number(val) || 0;
+    d.rateSource = 'معدّل يدوياً';
+    d.egpValue = Math.round((Number(d.amount) || 0) * d.rate * 100) / 100;
+    const el = document.getElementById('draftEgp_' + idx);
+    if (el) el.textContent = fmtNum(d.egpValue) + ' EGP';
+  }
+
+  function updateDraftCurrencyOrDate(idx, field, val) {
+    APP_STATE.drafts[idx][field] = val;
+    refetchDraftRate(idx);
+  }
+
+  function refetchDraftRate(idx) {
+    const d = APP_STATE.drafts[idx];
+    if (d.currency === 'EGP') {
+      d.rate = 1;
+      d.rateSource = 'ثابت (EGP)';
+      d.egpValue = Math.round((Number(d.amount) || 0) * 100) / 100;
+      renderDraftCards();
+      return;
+    }
+    callBackend('apiLookupRate', [d.currency, d.date])
+      .then((res) => {
+        if (res) {
+          d.rate = res.rate;
+          d.rateSource = res.source;
+          d.egpValue = Math.round((Number(d.amount) || 0) * res.rate * 100) / 100;
+          renderDraftCards();
+        }
+      })
+      .catch((err) => showToast('خطأ في جلب السعر: ' + err.message, 'error'));
+  }
+
+  function submitAllDrafts() {
+    if (APP_STATE.drafts.length === 0) return;
+    const invalid = APP_STATE.drafts.find((d) => !d.amount || d.amount <= 0);
+    if (invalid) {
+      showToast('تأكد من إدخال مبلغ صحيح أكبر من صفر لكل بند.', 'error');
+      return;
+    }
+    const btn = document.getElementById('btnSaveAll');
+    btn.disabled = true;
+    btn.textContent = '⏳ جاري الحفظ في الشيت...';
+    callBackend('apiSaveTransactions', [APP_STATE.drafts])
+      .then((res) => {
+        btn.disabled = false;
+        btn.textContent = '✅ اعتماد وحفظ في جوجل شيت';
+        if (!res || !res.ok) {
+          showToast(res ? res.error : 'فشل الحفظ', 'error');
+          return;
+        }
+        showToast('✅ ' + res.message, 'success');
+        clearVoiceDrafts();
+        refreshAllData(false);
+      })
+      .catch((err) => {
+        btn.disabled = false;
+        btn.textContent = '✅ اعتماد وحفظ في جوجل شيت';
+        showToast('خطأ في الحفظ: ' + err.message, 'error');
+      });
+  }
+
+  // ==============================================================
+  // RENDERING ALL VIEWS
+  // ==============================================================
+  function renderAllViews(res) {
+    const recentSlice = (res.transactions || []).slice(0, 8);
+    document.getElementById('quickRecentBody').innerHTML = recentSlice.map((t) => `
+      <tr>
+        <td class="ltr">${esc(t.date)}</td>
+        <td>${typeBadge(t.type)}</td>
+        <td>${esc(t.item)}</td>
+        <td>${esc(t.category)}</td>
+        <td class="ltr">${fmtNum(t.amount)} ${esc(t.currency)}</td>
+        <td class="ltr"><strong>${fmtNum(t.egpValue)} EGP</strong></td>
+        <td>${esc(t.person || '-')}</td>
+      </tr>
+    `).join('') || '<tr><td colspan="7" style="text-align:center;">لا توجد معاملات بعد</td></tr>';
+
+    document.getElementById('kpiExp').textContent = fmtNum(res.kpis.totalExpensesEgp) + ' EGP';
+    document.getElementById('kpiInc').textContent = fmtNum(res.kpis.totalIncomeEgp) + ' EGP';
+    document.getElementById('kpiNet').textContent = fmtNum(res.kpis.netEgp) + ' EGP';
+    document.getElementById('kpiGold').textContent = `${fmtNum(res.kpis.totalGoldInvestEgp)} EGP (${res.kpis.txCount})`;
+
+    renderCategoryBars(res.categoryBreakdown || []);
+    renderMonthlyChart(res.monthlyTrend || []);
+    renderDashboardTable(res.transactions || []);
+    renderPeopleCards(res.peopleSummary || []);
+    renderPeopleLedgerTable();
+    renderWalletsView(res.wallets || [], res.totalPortfolioEgp || 0, res.fxHistory || []);
+    renderLearnedRules(res.learnedRules || []);
+  }
+
+  function renderCategoryBars(list) {
+    const el = document.getElementById('categoryBars');
+    if (!list.length) {
+      el.innerHTML = '<div style="color:var(--muted); text-align:center; padding:18px;">لا توجد مصروفات في الفترة المحددة</div>';
+      return;
+    }
+    const maxVal = list[0].totalEgp || 1;
+    el.innerHTML = list.slice(0, 12).map((c) => `
+      <div class="cat-bar-row">
+        <div class="cat-bar-meta">
+          <span>${esc(c.category)} <span style="color:var(--muted); font-weight:400;">(${c.count})</span></span>
+          <span class="ltr">${fmtNum(c.totalEgp)} EGP (${c.percent}%)</span>
+        </div>
+        <div class="cat-bar-track">
+          <div class="cat-bar-fill" style="width:${Math.max(4, (c.totalEgp / maxVal) * 100)}%;"></div>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  function renderMonthlyChart(months) {
+    const wrap = document.getElementById('monthlyChartWrap');
+    if (!months.length) {
+      wrap.innerHTML = '<div style="color:var(--muted); text-align:center; padding:18px;">لا توجد بيانات شهرية لهذه الفترة</div>';
+      return;
+    }
+    const maxV = Math.max(...months.map((m) => Math.max(m.expensesEgp, m.incomeEgp)), 1);
+    const barW = 46;
+    const gap = 16;
+    const width = Math.max(420, months.length * (barW + gap) + 30);
+    const height = 220;
+    const chartH = 160;
+
+    let barsSvg = '';
+    months.forEach((m, i) => {
+      const x = 18 + i * (barW + gap);
+      const hInc = Math.round((m.incomeEgp / maxV) * chartH);
+      const hExp = Math.round((m.expensesEgp / maxV) * chartH);
+      barsSvg += `
+        <g>
+          <rect x="${x}" y="${chartH - hInc + 16}" width="18" height="${Math.max(2, hInc)}" rx="4" fill="#16a34a">
+            <title>${m.month} إيراد: ${fmtNum(m.incomeEgp)} EGP</title>
+          </rect>
+          <rect x="${x + 21}" y="${chartH - hExp + 16}" width="18" height="${Math.max(2, hExp)}" rx="4" fill="#dc2626">
+            <title>${m.month} مصروف: ${fmtNum(m.expensesEgp)} EGP</title>
+          </rect>
+          <text x="${x + 20}" y="${height - 14}" font-size="10" text-anchor="middle" fill="#475569">${m.month.slice(2)}</text>
+        </g>
+      `;
+    });
+
+    wrap.innerHTML = `
+      <div style="display:flex; gap:14px; font-size:0.78rem; margin-bottom:6px;">
+        <span>🟢 الإيرادات</span>
+        <span>🔴 المصروفات</span>
+      </div>
+      <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+        <line x1="10" y1="${chartH + 16}" x2="${width - 10}" y2="${chartH + 16}" stroke="#cbd5e1" stroke-width="1" />
+        ${barsSvg}
+      </svg>
+    `;
+  }
+
+  function renderDashboardTable(txs) {
+    document.getElementById('filteredCount').textContent = txs.length;
+    document.getElementById('dashTxBody').innerHTML = txs.map((t) => `
+      <tr>
+        <td class="ltr">${esc(t.id)}</td>
+        <td class="ltr">${esc(t.date)}</td>
+        <td>${typeBadge(t.type)}</td>
+        <td>${esc(t.item)}</td>
+        <td>${esc(t.category)}</td>
+        <td class="ltr">${fmtNum(t.amount)} ${esc(t.currency)}</td>
+        <td class="ltr">${t.currency === 'EGP' ? '1' : t.rate}</td>
+        <td class="ltr"><strong>${fmtNum(t.egpValue)}</strong></td>
+        <td>${esc(t.person || '-')}</td>
+        <td><button class="btn btn-sm btn-danger" onclick="deleteTx('${esc(t.id)}')">حذف</button></td>
+      </tr>
+    `).join('') || '<tr><td colspan="10" style="text-align:center;">لا توجد نتائج مطابقة</td></tr>';
+  }
+
+  function deleteTx(txId) {
+    if (!confirm(`هل تريد حذف المعاملة ${txId} نهائياً؟`)) return;
+    callBackend('apiDeleteTransaction', [txId])
+      .then((res) => {
+        if (res && res.ok) {
+          showToast('تم حذف المعاملة ' + txId, 'success');
+          refreshAllData(false);
+        } else {
+          showToast(res ? res.error : 'تعذر الحذف', 'error');
+        }
+      })
+      .catch((err) => showToast('خطأ: ' + err.message, 'error'));
+  }
+
+  // ==============================================================
+  // PEOPLE LEDGER, MANAGEMENT (ADD/DELETE) & WHATSAPP REPORTS
+  // ==============================================================
+  function toggleAddPersonPanel(forceState) {
+    const el = document.getElementById('addPersonPanel');
+    const show = typeof forceState === 'boolean' ? forceState : el.style.display === 'none';
+    el.style.display = show ? 'block' : 'none';
+    if (show) document.getElementById('newPersonName').focus();
+  }
+
+  function submitNewPerson() {
+    const name = document.getElementById('newPersonName').value.trim();
+    const phone = document.getElementById('newPersonPhone').value.trim();
+    if (!name) {
+      showToast('من فضلك أدخل اسم الشخص', 'error');
+      return;
+    }
+    callBackend('apiAddPerson', [name, phone])
+      .then((res) => {
+        if (!res || !res.ok) {
+          showToast(res ? res.error : 'تعذر الإضافة', 'error');
+          return;
+        }
+        document.getElementById('newPersonName').value = '';
+        document.getElementById('newPersonPhone').value = '';
+        toggleAddPersonPanel(false);
+        showToast(`✅ تم إضافة "${name}" لقائمة الأشخاص`, 'success');
+        refreshAllData(false);
+      })
+      .catch((err) => showToast('خطأ: ' + err.message, 'error'));
+  }
+
+  function deletePersonFlow(personName) {
+    const pObj = (APP_STATE.data?.peopleSummary || []).find((x) => x.person === personName);
+    const hasBal = pObj && Math.abs(pObj.liveEgpEquivalent) >= 1;
+    const warnTxt = hasBal
+      ? `⚠️ تنبيه: يوجد رصيد نشط لـ "${personName}" (${fmtNum(Math.abs(pObj.liveEgpEquivalent))} EGP ${pObj.status}).\nهل تريد حذفه من الواجهة؟`
+      : `هل تريد حذف "${personName}" من قائمة الأشخاص؟ (يمكنك إعادة إضافته لاحقاً في أي وقت)`;
+    if (!confirm(warnTxt)) return;
+
+    let delHist = false;
+    if (pObj && pObj.totalCount > 0) {
+      delHist = confirm(`يوجد ${pObj.totalCount} حركة مسجلة باسم "${personName}".\nاضغط OK لحذف حركاته نهائياً، أو Cancel لإبقاء حركاته في الأرشيف وإخفاء الشخص فقط من الواجهة.`);
+    }
+
+    callBackend('apiDeletePerson', [personName, delHist])
+      .then((res) => {
+        if (res && res.ok) {
+          showToast(`تم حذف "${personName}" من الواجهة`, 'success');
+          if (document.getElementById('pplFilterSelect').value === personName) {
+            document.getElementById('pplFilterSelect').value = 'الكل';
+          }
+          refreshAllData(false);
+        } else {
+          showToast(res ? res.error : 'تعذر الحذف', 'error');
+        }
+      })
+      .catch((err) => showToast('خطأ: ' + err.message, 'error'));
+  }
+
+  function renderPeopleCards(summary) {
+    document.getElementById('peopleCardsGrid').innerHTML = summary.map((p) => {
+      const statusCls = p.status === 'لي عنده' ? 'badge-inc' : p.status === 'له عندي' ? 'badge-exp' : 'badge-ok';
+      const curBits = ['EGP', 'USD', 'SAR', 'GOLD_24K']
+        .filter((c) => Math.abs(p.balances[c] || 0) > 0.001)
+        .map((c) => `<span class="ltr badge badge-ok" style="margin-left:4px;">${fmtNum(p.balances[c])} ${c}</span>`)
+        .join('');
+
+      return `
+        <div class="person-card" onclick="selectPersonForLedger('${esc(p.person)}')">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <strong style="font-size:1rem;">👤 ${esc(p.person)}</strong>
+            <span class="badge ${statusCls}">${esc(p.status)}</span>
+          </div>
+          <div style="font-size:1.1rem; font-weight:700; margin-bottom:6px;" class="ltr">
+            ${fmtNum(Math.abs(p.liveEgpEquivalent))} EGP
+          </div>
+          <div style="min-height:22px;">${curBits || '<span style="font-size:0.78rem; color:var(--muted);">الرصيد متزن (خالص)</span>'}</div>
+          <div style="font-size:0.75rem; color:${p.phone ? '#16a34a' : 'var(--muted)'}; margin-top:4px;">
+            ${p.phone ? `📱 واتساب محفوظ: <span class="ltr">${esc(p.phone)}</span>` : '📱 لم يُحفظ رقم واتساب بعد'}
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; gap:6px; flex-wrap:wrap;">
+            <span style="font-size:0.76rem; color:var(--muted);">الحركات: ${p.totalCount}</span>
+            <div style="display:flex; gap:5px;">
+              <button class="btn btn-sm btn-outline" onclick="event.stopPropagation(); quickNewPersonTx('${esc(p.person)}')">➕ تسجيل</button>
+              <button class="btn btn-sm btn-wa" onclick="event.stopPropagation(); selectAndSendWhatsApp('${esc(p.person)}')" title="إرسال تقرير واتساب">📲</button>
+              <button class="btn btn-sm btn-danger" onclick="event.stopPropagation(); deletePersonFlow('${esc(p.person)}')" title="حذف الشخص">🗑️</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('') || '<div style="color:var(--muted); padding:16px;">لا يوجد أشخاص حالياً — أضف شخصاً جديداً من الزر بالأعلى.</div>';
+  }
+
+  function selectPersonForLedger(personName) {
+    document.getElementById('pplFilterSelect').value = personName;
+    renderPeopleLedgerTable();
+  }
+
+  function renderPeopleLedgerTable() {
+    if (!APP_STATE.data) return;
+    const person = document.getElementById('pplFilterSelect').value || 'الكل';
+    const cycle = document.getElementById('pplCycleSelect').value || 'نشط';
+
+    document.getElementById('selectedPersonLabel').textContent = person;
+    const isSpecific = person !== 'الكل';
+    document.getElementById('btnSettlePerson').style.display = isSpecific ? 'inline-flex' : 'none';
+    document.getElementById('btnDeletePersonDetail').style.display = isSpecific ? 'inline-flex' : 'none';
+
+    const waBar = document.getElementById('personWaBar');
+    if (isSpecific) {
+      waBar.style.display = 'flex';
+      document.getElementById('waPersonNameSpan').textContent = person;
+      const pObj = (APP_STATE.data.peopleSummary || []).find((x) => x.person === person);
+      document.getElementById('waPhoneInput').value = pObj && pObj.phone ? pObj.phone : '';
+    } else {
+      waBar.style.display = 'none';
+    }
+
+    const rows = (APP_STATE.data.peopleEntries || []).filter((r) => {
+      if (isSpecific && r.person !== person) return false;
+      if (cycle === 'نشط' && r.cycle !== 'نشط') return false;
+      return true;
+    });
+
+    document.getElementById('peopleLedgerBody').innerHTML = rows.map((r) => `
+      <tr>
+        <td class="ltr">${esc(r.date)}</td>
+        <td><strong>${esc(r.person)}</strong></td>
+        <td><span class="badge ${r.signedEffect >= 0 ? 'badge-inc' : 'badge-exp'}">${esc(r.direction)}</span></td>
+        <td class="ltr">${fmtNum(r.amount)} ${esc(r.currency)}</td>
+        <td class="ltr">${r.rate}</td>
+        <td class="ltr"><strong>${fmtNum(r.egpEffect)}</strong></td>
+        <td><span class="badge badge-ok">${esc(r.cycle)}</span></td>
+        <td>${esc(r.notes)}</td>
+      </tr>
+    `).join('') || '<tr><td colspan="8" style="text-align:center;">لا توجد حركات مطابقة</td></tr>';
+  }
+
+  function normalizePhoneClient(raw) {
+    let digits = String(raw || '').replace(/[^\d]/g, '');
+    if (!digits) return '';
+    if (digits.indexOf('00') === 0) digits = digits.slice(2);
+    if (digits.length === 11 && digits.indexOf('01') === 0) digits = '2' + digits;
+    return digits;
+  }
+
+  function saveSelectedPersonPhone() {
+    const person = document.getElementById('pplFilterSelect').value;
+    const rawPhone = document.getElementById('waPhoneInput').value.trim();
+    if (!person || person === 'الكل') return;
+    if (!rawPhone) {
+      showToast('من فضلك أدخل رقم الواتساب أولاً', 'error');
+      return;
+    }
+    callBackend('apiSavePersonPhone', [person, rawPhone])
+      .then((res) => {
+        if (res && res.ok) {
+          document.getElementById('waPhoneInput').value = res.phone;
+          const pObj = (APP_STATE.data.peopleSummary || []).find((x) => x.person === person);
+          if (pObj) pObj.phone = res.phone;
+          renderPeopleCards(APP_STATE.data.peopleSummary || []);
+          showToast(`✅ تم حفظ رقم واتساب "${person}" (${res.phone})`, 'success');
+        } else {
+          showToast(res ? res.error : 'تعذر حفظ الرقم', 'error');
+        }
+      })
+      .catch((err) => showToast('خطأ: ' + err.message, 'error'));
+  }
+
+  function selectAndSendWhatsApp(personName) {
+    selectPersonForLedger(personName);
+    sendPersonWhatsAppReport();
+  }
+
+  function sendPersonWhatsAppReport() {
+    const person = document.getElementById('pplFilterSelect').value;
+    if (!person || person === 'الكل') return;
+
+    const pObj = (APP_STATE.data?.peopleSummary || []).find((x) => x.person === person);
+    let rawPhone = document.getElementById('waPhoneInput').value.trim() || (pObj && pObj.phone) || '';
+
+    if (!rawPhone) {
+      const entered = prompt(`أدخل رقم واتساب "${person}" (سيتم حفظه تلقائياً للمرات القادمة):`, '01');
+      if (!entered || !entered.trim()) return;
+      rawPhone = entered.trim();
+      document.getElementById('waPhoneInput').value = rawPhone;
+    }
+
+    const cleanPhone = normalizePhoneClient(rawPhone);
+    if (!cleanPhone) {
+      showToast('رقم الواتساب غير صحيح', 'error');
+      return;
+    }
+
+    // Auto-save phone if new or updated
+    if (!pObj || pObj.phone !== cleanPhone) {
+      callBackend('apiSavePersonPhone', [person, cleanPhone])
+        .then((res) => {
+          if (res && res.ok && pObj) {
+            pObj.phone = res.phone;
+            document.getElementById('waPhoneInput').value = res.phone;
+            renderPeopleCards(APP_STATE.data.peopleSummary || []);
+          }
+        })
+        .catch(() => {});
+    }
+
+    const cycle = document.getElementById('pplCycleSelect').value || 'نشط';
+    const entries = (APP_STATE.data?.peopleEntries || []).filter((r) => {
+      if (r.person !== person) return false;
+      if (cycle === 'نشط' && r.cycle !== 'نشط') return false;
+      return true;
+    });
+
+    const msg = buildWhatsAppReportText(person, pObj, entries);
+    const waUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`;
+    window.open(waUrl, '_blank');
+  }
+
+  function buildWhatsAppReportText(person, pObj, entries) {
+    const today = APP_STATE.todayStr || new Date().toISOString().slice(0, 10);
+    const lines = [];
+    lines.push(`السلام عليكم يا ${person} 👋`);
+    lines.push(`ملخص كشف الحساب حتى تاريخ ${today}:`);
+    lines.push('');
+
+    if (pObj) {
+      if (pObj.status === 'لي عنده') {
+        lines.push(`📊 *الصافي الحالي:* مستحق لي عندك *${fmtNum(Math.abs(pObj.liveEgpEquivalent))} EGP*`);
+      } else if (pObj.status === 'له عندي') {
+        lines.push(`📊 *الصافي الحالي:* مستحق لك عندي *${fmtNum(Math.abs(pObj.liveEgpEquivalent))} EGP*`);
+      } else {
+        lines.push(`📊 *الصافي الحالي:* الحساب خالص (0 EGP) ✓`);
+      }
+
+      const curDetails = ['EGP', 'USD', 'SAR', 'GOLD_24K']
+        .filter((c) => Math.abs(pObj.balances[c] || 0) > 0.001)
+        .map((c) => `${fmtNum(Math.abs(pObj.balances[c]))} ${c} (${pObj.balances[c] > 0 ? 'لي عندك' : 'لك عندي'})`);
+      if (curDetails.length > 0) {
+        lines.push(`💱 التفصيل: ${curDetails.join(' | ')}`);
+      }
+    }
+
+    lines.push('');
+    lines.push(`📋 *تفاصيل المعاملات (${entries.length}):*`);
+    entries.slice(0, 25).forEach((r, i) => {
+      const sideLabel = r.signedEffect >= 0 ? 'لك/دفعت لك' : 'أخذت منك';
+      lines.push(`${i + 1}) ${r.date} | ${sideLabel}: ${fmtNum(r.amount)} ${r.currency}${r.notes ? ' — ' + r.notes : ''}`);
+    });
+    if (entries.length > 25) {
+      lines.push(`... وعدد ${entries.length - 25} حركات أقدم.`);
+    }
+    return lines.join('\n');
+  }
+
+  function confirmDeleteSelectedPerson() {
+    const person = document.getElementById('pplFilterSelect').value;
+    if (person && person !== 'الكل') deletePersonFlow(person);
+  }
+
+  function quickNewPersonTx(personName) {
+    switchTab('voice');
+    const today = APP_STATE.todayStr || new Date().toISOString().slice(0, 10);
+    APP_STATE.drafts = [{
+      draftId: 'DRAFT-' + Date.now(),
+      type: 'أشخاص',
+      item: personName ? `معاملة مع ${personName}` : '',
+      category: 'حسابات أشخاص',
+      amount: 0,
+      currency: 'EGP',
+      date: today,
+      rate: 1,
+      egpValue: 0,
+      rateSource: 'ثابت (EGP)',
+      person: personName || '',
+      personDirection: 'له عليّ (أخدت منه / دفع عني)',
+      linkToPersonDebt: true,
+      notes: '',
+      rememberRule: false
+    }];
+    renderDraftCards();
+    showToast('املأ المبلغ واضغط اعتماد لحفظ معاملة الشخص', '');
+  }
+
+  function confirmSettlePerson() {
+    const person = document.getElementById('pplFilterSelect').value;
+    if (!person || person === 'الكل') return;
+    if (!confirm(`هل تم تصفية الحساب مع "${person}" وتريد أرشفة دورته الحالية ليبدأ الرصيد من الصفر؟`)) return;
+    callBackend('apiSettlePerson', [person, 'تسوية من المنصة'])
+      .then((res) => {
+        if (res && res.ok) {
+          showToast(`تمت تسوية ${res.settledCount} حركة مع ${person}`, 'success');
+          refreshAllData(false);
+        }
+      })
+      .catch((err) => showToast('خطأ: ' + err.message, 'error'));
+  }
+
+  // ==============================================================
+  // WALLETS & SETTINGS VIEWS
+  // ==============================================================
+  function renderWalletsView(wallets, totalEgp, fxHistory) {
+    document.getElementById('totalPortfolioVal').textContent = fmtNum(totalEgp) + ' EGP';
+    document.getElementById('walletsGrid').innerHTML = wallets.map((w) => `
+      <div class="kpi kpi-gold">
+        <div class="kpi-label">${esc(w.label)}</div>
+        <div class="kpi-val ltr">${fmtNum(w.balance)} <small style="font-size:0.75rem;">${esc(w.currency)}</small></div>
+        <div style="font-size:0.84rem; margin-top:4px; color:#0f766e; font-weight:700;" class="ltr">≈ ${fmtNum(w.egpValue)} EGP</div>
+        <div style="font-size:0.74rem; color:var(--muted); margin-top:4px;">السعر اليوم: <span class="ltr">${w.liveRate} EGP</span> (${esc(w.rateSource)})</div>
+      </div>
+    `).join('');
+
+    document.getElementById('fxHistoryBody').innerHTML = fxHistory.map((fx) => `
+      <tr>
+        <td class="ltr">${esc(fx.date)}</td>
+        <td>${esc(fx.op)}</td>
+        <td class="ltr">${esc(fx.currency)}</td>
+        <td class="ltr"><strong>${fmtNum(fx.amount)}</strong></td>
+        <td class="ltr">${fx.rate}</td>
+        <td class="ltr">${fmtNum(fx.egpValue)}</td>
+        <td>${esc(fx.rateSource)}</td>
+        <td>${esc(fx.notes)}</td>
+      </tr>
+    `).join('');
+  }
+
+  function renderLearnedRules(rules) {
+    document.getElementById('rulesBody').innerHTML = rules.map((r) => `
+      <tr>
+        <td><strong>${esc(r.keyword)}</strong></td>
+        <td>${esc(r.category)}</td>
+        <td>${esc(r.type)}</td>
+        <td class="ltr">${esc(r.currency)}</td>
+        <td>${esc(r.person || '-')}</td>
+        <td class="ltr">${r.count}</td>
+      </tr>
+    `).join('');
+  }
+
+  function saveGeminiKey() {
+    const key = document.getElementById('geminiKeyInput').value.trim();
+    callBackend('apiSetGeminiKey', [key])
+      .then((res) => {
+        if (res && res.ok) {
+          APP_STATE.hasGeminiKey = res.hasKey;
+          document.getElementById('geminiStatusBadge').textContent = res.hasKey ? 'مفعل ✅' : 'غير مفعل';
+          document.getElementById('geminiKeyInput').value = '';
+          showToast('تم حفظ مفتاح Gemini في السحابة بنجاح!', 'success');
+        }
+      })
+      .catch((err) => showToast('خطأ: ' + err.message, 'error'));
+  }
+
+  function clearGeminiKey() {
+    callBackend('apiSetGeminiKey', [''])
+      .then(() => {
+        APP_STATE.hasGeminiKey = false;
+        document.getElementById('geminiStatusBadge').textContent = 'غير مفعل';
+        showToast('تم مسح المفتاح؛ يعمل الآن المحرك الذكي المدمج.', '');
+      });
+  }
+
+  function updateWebPasscode() {
+    const tok = document.getElementById('newWebTokenInput').value.trim();
+    if (!tok || tok.length < 4) {
+      showToast('من فضلك أدخل رمزاً من 4 أحرف/أرقام على الأقل', 'error');
+      return;
+    }
+    callBackend('apiSetWebToken', [tok])
+      .then((res) => {
+        if (res && res.ok) {
+          if (!isGasEnvironment()) localStorage.setItem(LS_TOKEN, tok);
+          document.getElementById('newWebTokenInput').value = '';
+          showToast('✅ تم تحديث رمز الدخول السري بنجاح!', 'success');
+        }
+      })
+      .catch((err) => showToast('خطأ: ' + err.message, 'error'));
+  }
+
+  function runBackfillRates() {
+    showToast('جاري البحث عن الأسعار المفقودة...', '');
+    callBackend('apiBackfillRates', [])
+      .then((res) => {
+        showToast(`تم تحديث ${res ? res.updated : 0} معاملة بنجاح!`, 'success');
+        refreshAllData(false);
+      })
+      .catch((err) => showToast('خطأ: ' + err.message, 'error'));
+  }
+
+  function typeBadge(tp) {
+    if (tp === 'مصروف') return '<span class="badge badge-exp">مصروف</span>';
+    if (tp === 'إيراد') return '<span class="badge badge-inc">إيراد</span>';
+    if (tp === 'أشخاص') return '<span class="badge badge-ppl">أشخاص</span>';
+    if (tp === 'تغيير عملة' || tp === 'ذهب واستثمار') return `<span class="badge badge-fx">${esc(tp)}</span>`;
+    return `<span class="badge badge-ok">${esc(tp)}</span>`;
+  }
+
+  function fmtNum(n) {
+    const v = Number(n) || 0;
+    return v.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  }
+
+  function esc(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+</script>

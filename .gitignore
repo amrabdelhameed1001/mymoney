@@ -1,0 +1,11 @@
+# Sensitive / personal financial spreadsheets & local credentials
+*.xlsx
+*.xlsm
+*.xls
+*.csv
+.clasprc.json
+gas/.clasp.json
+.env
+*.log
+__pycache__/
+node_modules/

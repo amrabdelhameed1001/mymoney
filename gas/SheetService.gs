@@ -1,0 +1,841 @@
+/**
+ * SheetService.gs
+ * إدارة القراءة والكتابة والترحيل المتبادل بين كافة أوراق جوجل شيت:
+ * (المعاملات، حسابات الأشخاص، ملخص الأشخاص، الأرصدة والعملات، التصنيفات والقواعد، سجل الأسعار).
+ */
+
+function getTargetSpreadsheet_() {
+  const active = SpreadsheetApp.getActiveSpreadsheet();
+  if (active) return active;
+  const savedId = PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID');
+  if (savedId) return SpreadsheetApp.openById(savedId);
+  if (typeof DEFAULT_SPREADSHEET_ID !== 'undefined' && DEFAULT_SPREADSHEET_ID) {
+    return SpreadsheetApp.openById(DEFAULT_SPREADSHEET_ID);
+  }
+  throw new Error('لم يتم ربط السكربت بملف Google Sheet بعد. افتح السكربت من داخل الشيت أو حدد SPREADSHEET_ID.');
+}
+
+function loadLearnedRulesSafe_() {
+  try {
+    const ss = getTargetSpreadsheet_();
+    const sh = ss.getSheetByName(SHEET_NAMES.RULES);
+    if (!sh || sh.getLastRow() < 2) return [];
+    const vals = sh.getRange(2, 1, sh.getLastRow() - 1, 6).getValues();
+    return vals
+      .filter((r) => r[0] && r[1])
+      .map((r) => ({
+        keyword: String(r[0]).trim(),
+        category: String(r[1]).trim(),
+        type: String(r[2] || 'مصروف').trim(),
+        currency: String(r[3] || 'EGP').trim(),
+        person: String(r[4] || '').trim(),
+        count: Number(r[5] || 1)
+      }));
+  } catch (e) {
+    return [];
+  }
+}
+
+function getNextIdNumber_(sheet, prefix) {
+  if (!sheet || sheet.getLastRow() < 2) return 1;
+  const ids = sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues();
+  let maxNum = 0;
+  for (let i = 0; i < ids.length; i++) {
+    const s = String(ids[i][0] || '');
+    const m = s.match(/(\d+)$/);
+    if (m) {
+      const n = Number(m[1]);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  return maxNum + 1;
+}
+
+function padId_(prefix, num) {
+  return `${prefix}-${String(num).padStart(4, '0')}`;
+}
+
+/**
+ * حفظ مجموعة معاملات بعد مراجعتها وتعديلها من المستخدم
+ * @param {Array<Object>} items
+ */
+function saveApprovedTransactions(items) {
+  if (!Array.isArray(items) || items.length === 0) {
+    return { ok: false, error: 'لا توجد بنود للحفظ.' };
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const ss = getTargetSpreadsheet_();
+    const shTx = ss.getSheetByName(SHEET_NAMES.TRANSACTIONS);
+    const shPpl = ss.getSheetByName(SHEET_NAMES.PEOPLE);
+    const shPplSum = ss.getSheetByName(SHEET_NAMES.PEOPLE_SUMMARY);
+    const shFx = ss.getSheetByName(SHEET_NAMES.WALLETS);
+    const shRules = ss.getSheetByName(SHEET_NAMES.RULES);
+
+    if (!shTx) {
+      return { ok: false, error: 'ورقة "المعاملات" غير موجودة في الشيت.' };
+    }
+
+    let nextTxNum = getNextIdNumber_(shTx, 'TX');
+    let nextPNum = getNextIdNumber_(shPpl, 'P');
+    let nextFxNum = getNextIdNumber_(shFx, 'FX');
+
+    const savedIds = [];
+
+    items.forEach((raw) => {
+      const dateStr = normalizeDateStr_(raw.date);
+      const txType = TX_TYPES.indexOf(raw.type) >= 0 ? raw.type : 'مصروف';
+      const itemTitle = String(raw.item || '').trim() || 'بند غير محدد';
+      const category = UNIFIED_CATEGORIES.indexOf(raw.category) >= 0 ? raw.category : 'أخرى';
+      const amount = Math.abs(Number(raw.amount) || 0);
+      const currency = CURRENCY_META[raw.currency] ? raw.currency : 'EGP';
+      const person = String(raw.person || '').trim();
+      const notes = String(raw.notes || '').trim();
+
+      // Resolve rate (prefer edited/custom rate > internet lookup)
+      let rate = Number(raw.rate) || 0;
+      let rateSource = String(raw.rateSource || '').trim();
+      if (currency === 'EGP') {
+        rate = 1;
+        rateSource = 'ثابت (EGP)';
+      } else if (!rate || rate <= 0) {
+        const fetched = getRateForDate(currency, dateStr);
+        rate = fetched.rate;
+        rateSource = fetched.source;
+      } else if (!rateSource) {
+        rateSource = 'معدل من المستخدم';
+      }
+
+      const txId = padId_('TX', nextTxNum++);
+      const newRowIdx = shTx.getLastRow() + 1;
+
+      shTx.getRange(newRowIdx, 1, 1, 14).setValues([[
+        txId,
+        dateStr,
+        txType,
+        itemTitle,
+        category,
+        amount,
+        currency,
+        rate,
+        `=IF(F${newRowIdx}="","",ROUND(F${newRowIdx}*H${newRowIdx},2))`,
+        rateSource,
+        person,
+        `=IF(B${newRowIdx}="","",TEXT(B${newRowIdx},"yyyy-mm"))`,
+        `=IF(B${newRowIdx}="","",YEAR(B${newRowIdx}))`,
+        notes
+      ]]);
+      shTx.getRange(newRowIdx, 2).setNumberFormat('yyyy-mm-dd');
+      shTx.getRange(newRowIdx, 6).setNumberFormat('#,##0.##');
+      shTx.getRange(newRowIdx, 8).setNumberFormat('#,##0.####');
+      shTx.getRange(newRowIdx, 9).setNumberFormat('#,##0.00');
+      savedIds.push(txId);
+
+      // 2) Cross-post to حسابات الأشخاص if applicable
+      if (shPpl && person && (txType === 'أشخاص' || raw.linkToPersonDebt)) {
+        const direction =
+          raw.personDirection === PERSON_DIRECTIONS.OWED_TO_ME
+            ? PERSON_DIRECTIONS.OWED_TO_ME
+            : PERSON_DIRECTIONS.I_OWE;
+        const pId = padId_('P', nextPNum++);
+        const pRow = shPpl.getLastRow() + 1;
+        shPpl.getRange(pRow, 1, 1, 11).setValues([[
+          pId,
+          dateStr,
+          person,
+          direction,
+          amount,
+          currency,
+          `=IF(E${pRow}="","",IF(LEFT(D${pRow},2)="لي",E${pRow},-E${pRow}))`,
+          rate,
+          `=IF(G${pRow}="","",ROUND(G${pRow}*H${pRow},2))`,
+          'نشط',
+          itemTitle + (notes ? ` | ${notes}` : '')
+        ]]);
+        shPpl.getRange(pRow, 2).setNumberFormat('yyyy-mm-dd');
+        shPpl.getRange(pRow, 5).setNumberFormat('#,##0.##');
+        shPpl.getRange(pRow, 7).setNumberFormat('#,##0.##');
+        shPpl.getRange(pRow, 8).setNumberFormat('#,##0.####');
+        shPpl.getRange(pRow, 9).setNumberFormat('#,##0.00');
+
+        ensurePersonInSummarySheet_(shPplSum, person);
+        ensurePersonInDirectory_(ss, person, '');
+      }
+
+      // 3) Cross-post to الأرصدة والعملات for Foreign Currency / Exchange / Gold
+      if (shFx && (currency !== 'EGP' || txType === 'تغيير عملة' || txType === 'ذهب واستثمار')) {
+        let fxOp = 'حركة عملة';
+        let signedAmt = amount;
+        if (txType === 'مصروف') {
+          fxOp = 'مصروف أجنبي';
+          signedAmt = -amount;
+        } else if (txType === 'إيراد') {
+          fxOp = 'دخل أجنبي';
+          signedAmt = amount;
+        } else if (txType === 'تغيير عملة') {
+          fxOp = 'تغيير عملة (فك)';
+          signedAmt = -amount;
+        } else if (txType === 'ذهب واستثمار') {
+          fxOp = 'شراء ذهب';
+          signedAmt = amount;
+        } else if (txType === 'أشخاص') {
+          const isOwedToMe = raw.personDirection === PERSON_DIRECTIONS.OWED_TO_ME;
+          fxOp = isOwedToMe ? 'تسليم لشخص' : 'استلام من شخص';
+          signedAmt = isOwedToMe ? -amount : amount;
+        }
+
+        const fxId = padId_('FX', nextFxNum++);
+        const fxRow = shFx.getLastRow() + 1;
+        shFx.getRange(fxRow, 1, 1, 12).setValues([[
+          fxId,
+          dateStr,
+          fxOp,
+          currency,
+          signedAmt,
+          rate,
+          `=IF(E${fxRow}="","",ROUND(E${fxRow}*F${fxRow},2))`,
+          rateSource,
+          raw.counterCurrency || (txType === 'تغيير عملة' || txType === 'ذهب واستثمار' ? 'EGP' : ''),
+          raw.counterAmount || (txType === 'تغيير عملة' || txType === 'ذهب واستثمار' ? Math.round(amount * rate * 100) / 100 : ''),
+          'نشط (بعد 2026-08-23)',
+          itemTitle + (notes ? ` | ${notes}` : '')
+        ]]);
+        shFx.getRange(fxRow, 2).setNumberFormat('yyyy-mm-dd');
+        shFx.getRange(fxRow, 5).setNumberFormat('#,##0.##');
+        shFx.getRange(fxRow, 6).setNumberFormat('#,##0.####');
+        shFx.getRange(fxRow, 7).setNumberFormat('#,##0.00');
+      }
+
+      // 4) Auto-learn new keyword -> category rule if requested
+      if (shRules && raw.rememberRule && itemTitle && category !== 'أخرى') {
+        upsertLearnedRule_(shRules, itemTitle, category, txType, currency, person);
+      }
+    });
+
+    SpreadsheetApp.flush();
+    return {
+      ok: true,
+      savedCount: savedIds.length,
+      savedIds: savedIds,
+      message: `تم حفظ ${savedIds.length} معاملة بنجاح في الشيت.`
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function ensurePersonInSummarySheet_(shSummary, personName) {
+  if (!shSummary || !personName) return;
+  const lastRow = shSummary.getLastRow();
+  if (lastRow >= 2) {
+    const names = shSummary.getRange(2, 1, lastRow - 1, 1).getValues().map((r) => String(r[0]).trim());
+    if (names.indexOf(personName) >= 0) return;
+  }
+  const r = lastRow + 1;
+  shSummary.getRange(r, 1, 1, 8).setValues([[
+    personName,
+    `=SUMIFS('حسابات الأشخاص'!G:G,'حسابات الأشخاص'!C:C,A${r},'حسابات الأشخاص'!F:F,"EGP",'حسابات الأشخاص'!J:J,"نشط")`,
+    `=SUMIFS('حسابات الأشخاص'!G:G,'حسابات الأشخاص'!C:C,A${r},'حسابات الأشخاص'!F:F,"USD",'حسابات الأشخاص'!J:J,"نشط")`,
+    `=SUMIFS('حسابات الأشخاص'!G:G,'حسابات الأشخاص'!C:C,A${r},'حسابات الأشخاص'!F:F,"SAR",'حسابات الأشخاص'!J:J,"نشط")`,
+    `=SUMIFS('حسابات الأشخاص'!G:G,'حسابات الأشخاص'!C:C,A${r},'حسابات الأشخاص'!F:F,"GOLD_24K",'حسابات الأشخاص'!J:J,"نشط")`,
+    `=SUMIFS('حسابات الأشخاص'!I:I,'حسابات الأشخاص'!C:C,A${r},'حسابات الأشخاص'!J:J,"نشط")`,
+    `=IF(ABS(F${r})<0.01,"خالص ✓",IF(F${r}>0,"لي عنده","له عندي"))`,
+    `=COUNTIF('حسابات الأشخاص'!C:C,A${r})`
+  ]]);
+}
+
+function upsertLearnedRule_(shRules, keyword, category, type, currency, person) {
+  const cleanKw = String(keyword || '').trim();
+  if (!cleanKw) return;
+  const lastRow = shRules.getLastRow();
+  if (lastRow >= 2) {
+    const rows = shRules.getRange(2, 1, lastRow - 1, 6).getValues();
+    for (let i = 0; i < rows.length; i++) {
+      if (String(rows[i][0]).trim() === cleanKw) {
+        shRules.getRange(i + 2, 2, 1, 5).setValues([[
+          category,
+          type,
+          currency,
+          person,
+          Number(rows[i][5] || 1) + 1
+        ]]);
+        return;
+      }
+    }
+  }
+  shRules.insertRowBefore(2);
+  shRules.getRange(2, 1, 1, 6).setValues([[cleanKw, category, type, currency, person, 1]]);
+}
+
+/**
+ * ترحيل سجل حساب "أحمد" من خلايا I4:J8 في الشيت القديم (صافي 26,500 جنيه له عندي) مرة واحدة بأمان
+ */
+function ensureAhmedLedgerMigrated_(ss) {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty('AHMED_I4_J8_MIGRATED_V1') === '1') return;
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return;
+  try {
+    if (props.getProperty('AHMED_I4_J8_MIGRATED_V1') === '1') return;
+    const shPpl = ss.getSheetByName(SHEET_NAMES.PEOPLE);
+    const shPplSum = ss.getSheetByName(SHEET_NAMES.PEOPLE_SUMMARY);
+    if (!shPpl) return;
+
+    const lastRow = shPpl.getLastRow();
+    if (lastRow >= 2) {
+      const existing = shPpl.getRange(2, 1, lastRow - 1, 11).getValues();
+      const alreadyHasAhmed = existing.some((r) => String(r[2]).trim() === 'أحمد' && String(r[10]).indexOf('I4:J8') >= 0);
+      if (alreadyHasAhmed) {
+        props.setProperty('AHMED_I4_J8_MIGRATED_V1', '1');
+        return;
+      }
+    }
+
+    let nextPNum = getNextIdNumber_(shPpl, 'P');
+    const ahmedRows = [
+      ['2023-07-10', 'أحمد', PERSON_DIRECTIONS.I_OWE, 34853, 'EGP', 1, 'نشط', 'أحمد له (فلوس أحمد صرفت منها وجبت دهب - I4:J8)'],
+      ['2023-07-10', 'أحمد', PERSON_DIRECTIONS.OWED_TO_ME, 5000, 'EGP', 1, 'نشط', 'تحويل ساعتها لأحمد (I4:J8)'],
+      ['2023-07-10', 'أحمد', PERSON_DIRECTIONS.OWED_TO_ME, 853, 'EGP', 1, 'نشط', 'تحويل لأحمد (I4:J8)'],
+      ['2023-07-10', 'أحمد', PERSON_DIRECTIONS.OWED_TO_ME, 1500, 'EGP', 1, 'نشط', 'طلب تحويل لأحمد (I4:J8)'],
+      ['2023-07-15', 'أحمد', PERSON_DIRECTIONS.OWED_TO_ME, 1000, 'EGP', 1, 'نشط', 'تحويل انستا ليلة الجوازات لأحمد (I4:J8)']
+    ];
+
+    ahmedRows.forEach((entry) => {
+      const pId = padId_('P', nextPNum++);
+      const rIdx = shPpl.getLastRow() + 1;
+      shPpl.getRange(rIdx, 1, 1, 11).setValues([[
+        pId,
+        entry[0],
+        entry[1],
+        entry[2],
+        entry[3],
+        entry[4],
+        `=IF(E${rIdx}="","",IF(LEFT(D${rIdx},2)="لي",E${rIdx},-E${rIdx}))`,
+        entry[5],
+        `=IF(G${rIdx}="","",ROUND(G${rIdx}*H${rIdx},2))`,
+        entry[6],
+        entry[7]
+      ]]);
+      shPpl.getRange(rIdx, 2).setNumberFormat('yyyy-mm-dd');
+      shPpl.getRange(rIdx, 5).setNumberFormat('#,##0.##');
+      shPpl.getRange(rIdx, 7).setNumberFormat('#,##0.##');
+      shPpl.getRange(rIdx, 8).setNumberFormat('#,##0.####');
+      shPpl.getRange(rIdx, 9).setNumberFormat('#,##0.00');
+    });
+
+    ensurePersonInSummarySheet_(shPplSum, 'أحمد');
+    SpreadsheetApp.flush();
+    props.setProperty('AHMED_I4_J8_MIGRATED_V1', '1');
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * جلب كافة بيانات الداشبورد والأشخاص والمحافظ للواجهة في استدعاء واحد سريع
+ */
+function getDashboardAndAppData(filters) {
+  const f = filters || {};
+  const ss = getTargetSpreadsheet_();
+  ensureAhmedLedgerMigrated_(ss);
+  const liveRates = getLivePortfolioRates();
+
+  // 1) Read Transactions
+  const shTx = ss.getSheetByName(SHEET_NAMES.TRANSACTIONS);
+  const allTx = [];
+  if (shTx && shTx.getLastRow() >= 2) {
+    const rawTx = shTx.getRange(2, 1, shTx.getLastRow() - 1, 14).getValues();
+    for (let i = 0; i < rawTx.length; i++) {
+      const r = rawTx[i];
+      if (!r[0] && !r[3]) continue;
+      const dt = normalizeDateStr_(r[1]);
+      const amt = Number(r[5]) || 0;
+      const rt = Number(r[7]) || 1;
+      const egp = r[8] !== '' && r[8] !== null ? Number(r[8]) : Math.round(amt * rt * 100) / 100;
+      allTx.push({
+        id: String(r[0]),
+        date: dt,
+        type: String(r[2] || 'مصروف'),
+        item: String(r[3] || ''),
+        category: String(r[4] || 'أخرى'),
+        amount: amt,
+        currency: String(r[6] || 'EGP'),
+        rate: rt,
+        egpValue: egp,
+        rateSource: String(r[9] || ''),
+        person: String(r[10] || ''),
+        month: dt.slice(0, 7),
+        year: dt.slice(0, 4),
+        notes: String(r[13] || '')
+      });
+    }
+  }
+
+  // Apply filters
+  const startDate = f.startDate || '';
+  const endDate = f.endDate || '';
+  const typeFilter = f.type || 'الكل';
+  const catFilter = f.category || 'الكل';
+  const curFilter = f.currency || 'الكل';
+  const personFilter = f.person || 'الكل';
+  const searchQ = normalizeArabicDigitsAndText_(f.search || '').toLowerCase();
+
+  const filtered = allTx.filter((t) => {
+    if (startDate && t.date < startDate) return false;
+    if (endDate && t.date > endDate) return false;
+    if (typeFilter !== 'الكل' && t.type !== typeFilter) return false;
+    if (catFilter !== 'الكل' && t.category !== catFilter) return false;
+    if (curFilter !== 'الكل' && t.currency !== curFilter) return false;
+    if (personFilter !== 'الكل' && t.person !== personFilter) return false;
+    if (searchQ) {
+      const hay = normalizeArabicDigitsAndText_(`${t.item} ${t.category} ${t.person} ${t.notes}`).toLowerCase();
+      if (hay.indexOf(searchQ) < 0) return false;
+    }
+    return true;
+  });
+
+  // Aggregate KPIs, Categories, Monthly Trend
+  let totalExpensesEgp = 0;
+  let totalIncomeEgp = 0;
+  let totalGoldInvestEgp = 0;
+  const catTotals = {};
+  const monthTotals = {};
+  const curTotals = {};
+
+  filtered.forEach((t) => {
+    if (t.type === 'مصروف') {
+      totalExpensesEgp += t.egpValue;
+      catTotals[t.category] = catTotals[t.category] || { category: t.category, totalEgp: 0, count: 0 };
+      catTotals[t.category].totalEgp += t.egpValue;
+      catTotals[t.category].count += 1;
+    } else if (t.type === 'إيراد') {
+      totalIncomeEgp += t.egpValue;
+    } else if (t.type === 'ذهب واستثمار') {
+      totalGoldInvestEgp += t.egpValue;
+    }
+
+    if (t.type === 'مصروف' || t.type === 'إيراد') {
+      monthTotals[t.month] = monthTotals[t.month] || { month: t.month, expensesEgp: 0, incomeEgp: 0 };
+      if (t.type === 'مصروف') monthTotals[t.month].expensesEgp += t.egpValue;
+      if (t.type === 'إيراد') monthTotals[t.month].incomeEgp += t.egpValue;
+    }
+
+    curTotals[t.currency] = curTotals[t.currency] || { currency: t.currency, expenses: 0, income: 0 };
+    if (t.type === 'مصروف') curTotals[t.currency].expenses += t.amount;
+    if (t.type === 'إيراد') curTotals[t.currency].income += t.amount;
+  });
+
+  const categoryBreakdown = Object.values(catTotals)
+    .sort((a, b) => b.totalEgp - a.totalEgp)
+    .map((c) => ({
+      category: c.category,
+      totalEgp: Math.round(c.totalEgp * 100) / 100,
+      count: c.count,
+      percent: totalExpensesEgp > 0 ? Math.round((c.totalEgp / totalExpensesEgp) * 1000) / 10 : 0
+    }));
+
+  const monthlyTrend = Object.values(monthTotals)
+    .sort((a, b) => a.month.localeCompare(b.month))
+    .slice(-12);
+
+  // Sort filtered rows newest first for display
+  const recentTransactions = filtered
+    .slice()
+    .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id))
+    .slice(0, 200);
+
+  // 2) Read People Directory (names, WhatsApp numbers, active/deleted status)
+  const dirMap = readPeopleDirectoryMap_(ss);
+
+  // 3) Read People Ledger & compute per-person balances across currencies
+  const shPpl = ss.getSheetByName(SHEET_NAMES.PEOPLE);
+  const peopleEntries = [];
+  const peopleMap = {};
+
+  if (shPpl && shPpl.getLastRow() >= 2) {
+    const rawPpl = shPpl.getRange(2, 1, shPpl.getLastRow() - 1, 11).getValues();
+    for (let i = 0; i < rawPpl.length; i++) {
+      const r = rawPpl[i];
+      if (!r[0] && !r[2]) continue;
+      const person = String(r[2] || '').trim();
+      const cur = String(r[5] || 'EGP').trim();
+      const amt = Number(r[4]) || 0;
+      const dir = String(r[3] || '');
+      const signed = dir.indexOf('لي') === 0 ? amt : -amt;
+      const rt = Number(r[7]) || 1;
+      const cycle = String(r[9] || 'نشط');
+      const dt = normalizeDateStr_(r[1]);
+
+      const entry = {
+        id: String(r[0]),
+        date: dt,
+        person: person,
+        direction: dir,
+        amount: amt,
+        currency: cur,
+        signedEffect: signed,
+        rate: rt,
+        egpEffect: Math.round(signed * rt * 100) / 100,
+        cycle: cycle,
+        notes: String(r[10] || '')
+      };
+      peopleEntries.push(entry);
+
+      const dirInfo = dirMap[person];
+      if (dirInfo && dirInfo.status === 'محذوف') {
+        continue;
+      }
+
+      if (!peopleMap[person]) {
+        peopleMap[person] = {
+          person: person,
+          phone: dirInfo ? dirInfo.phone : '',
+          balances: { EGP: 0, USD: 0, SAR: 0, EUR: 0, GOLD_24K: 0, GOLD_21K: 0 },
+          liveEgpEquivalent: 0,
+          activeCount: 0,
+          totalCount: 0,
+          lastDate: dt
+        };
+      }
+      peopleMap[person].totalCount += 1;
+      if (dt > peopleMap[person].lastDate) peopleMap[person].lastDate = dt;
+
+      if (cycle === 'نشط') {
+        peopleMap[person].activeCount += 1;
+        peopleMap[person].balances[cur] = (peopleMap[person].balances[cur] || 0) + signed;
+      }
+    }
+  }
+
+  // Include active people from directory even if 0 balance/transactions
+  Object.keys(dirMap).forEach((pName) => {
+    const d = dirMap[pName];
+    if (d.status === 'محذوف') return;
+    if (!peopleMap[pName]) {
+      peopleMap[pName] = {
+        person: pName,
+        phone: d.phone || '',
+        balances: { EGP: 0, USD: 0, SAR: 0, EUR: 0, GOLD_24K: 0, GOLD_21K: 0 },
+        liveEgpEquivalent: 0,
+        activeCount: 0,
+        totalCount: 0,
+        lastDate: ''
+      };
+    } else if (d.phone && !peopleMap[pName].phone) {
+      peopleMap[pName].phone = d.phone;
+    }
+  });
+
+  const peopleSummary = Object.values(peopleMap).map((pm) => {
+    let egpEq = 0;
+    Object.keys(pm.balances).forEach((cur) => {
+      const bal = pm.balances[cur] || 0;
+      const rt = liveRates[cur] ? liveRates[cur].rate : 1;
+      egpEq += bal * rt;
+    });
+    pm.liveEgpEquivalent = Math.round(egpEq * 100) / 100;
+    pm.status = Math.abs(pm.liveEgpEquivalent) < 1 ? 'خالص' : pm.liveEgpEquivalent > 0 ? 'لي عنده' : 'له عندي';
+    return pm;
+  }).sort((a, b) => Math.abs(b.liveEgpEquivalent) - Math.abs(a.liveEgpEquivalent) || b.totalCount - a.totalCount);
+
+  // 3) Read Foreign Currencies & Gold Wallets
+  const shFx = ss.getSheetByName(SHEET_NAMES.WALLETS);
+  const walletBalances = { USD: 0, SAR: 0, EUR: 0, GOLD_24K: 0, GOLD_21K: 0 };
+  const fxHistory = [];
+  if (shFx && shFx.getLastRow() >= 2) {
+    const rawFx = shFx.getRange(2, 1, shFx.getLastRow() - 1, 12).getValues();
+    for (let i = 0; i < rawFx.length; i++) {
+      const r = rawFx[i];
+      if (!r[0] && !r[3]) continue;
+      const cur = String(r[3] || '');
+      const amt = Number(r[4]) || 0;
+      const rt = Number(r[5]) || 1;
+      const cycle = String(r[10] || '');
+      const dt = normalizeDateStr_(r[1]);
+      if (cycle.indexOf('نشط') === 0 && walletBalances.hasOwnProperty(cur)) {
+        walletBalances[cur] += amt;
+      }
+      fxHistory.push({
+        id: String(r[0]),
+        date: dt,
+        op: String(r[2] || ''),
+        currency: cur,
+        amount: amt,
+        rate: rt,
+        egpValue: Math.round(amt * rt * 100) / 100,
+        rateSource: String(r[7] || ''),
+        cycle: cycle,
+        notes: String(r[11] || '')
+      });
+    }
+  }
+
+  let totalPortfolioEgp = 0;
+  const wallets = Object.keys(walletBalances).map((cur) => {
+    const bal = Math.round(walletBalances[cur] * 100) / 100;
+    const rateObj = liveRates[cur] || { rate: 1, source: 'افتراضي', dateUsed: getTodayCairoStr_() };
+    const egpVal = Math.round(bal * rateObj.rate * 100) / 100;
+    totalPortfolioEgp += egpVal;
+    return {
+      currency: cur,
+      label: CURRENCY_META[cur].label,
+      unit: CURRENCY_META[cur].unit,
+      balance: bal,
+      liveRate: rateObj.rate,
+      rateSource: rateObj.source,
+      egpValue: egpVal
+    };
+  });
+
+  return {
+    ok: true,
+    todayStr: getTodayCairoStr_(),
+    hasGeminiKey: Boolean(getGeminiApiKey_()),
+    categories: UNIFIED_CATEGORIES,
+    peopleList: Object.keys(peopleMap),
+    currencies: Object.keys(CURRENCY_META),
+    kpis: {
+      totalExpensesEgp: Math.round(totalExpensesEgp * 100) / 100,
+      totalIncomeEgp: Math.round(totalIncomeEgp * 100) / 100,
+      totalGoldInvestEgp: Math.round(totalGoldInvestEgp * 100) / 100,
+      netEgp: Math.round((totalIncomeEgp - totalExpensesEgp) * 100) / 100,
+      txCount: filtered.length
+    },
+    categoryBreakdown: categoryBreakdown,
+    monthlyTrend: monthlyTrend,
+    currencyTotals: Object.values(curTotals),
+    transactions: recentTransactions,
+    peopleSummary: peopleSummary,
+    peopleEntries: peopleEntries.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 150),
+    wallets: wallets,
+    totalPortfolioEgp: Math.round(totalPortfolioEgp * 100) / 100,
+    fxHistory: fxHistory.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 80),
+    learnedRules: loadLearnedRulesSafe_().slice(0, 100)
+  };
+}
+
+/**
+ * حذف معاملة بواسطة ID
+ */
+function deleteTransactionById(txId) {
+  const ss = getTargetSpreadsheet_();
+  const shTx = ss.getSheetByName(SHEET_NAMES.TRANSACTIONS);
+  if (!shTx || shTx.getLastRow() < 2) return { ok: false, error: 'لم يتم العثور على المعاملة.' };
+  const ids = shTx.getRange(2, 1, shTx.getLastRow() - 1, 1).getValues();
+  for (let i = 0; i < ids.length; i++) {
+    if (String(ids[i][0]).trim() === String(txId).trim()) {
+      shTx.deleteRow(i + 2);
+      return { ok: true, deletedId: txId };
+    }
+  }
+  return { ok: false, error: 'ID غير موجود.' };
+}
+
+/**
+ * تسوية حساب شخص بالكامل وإغلاق دورته الحالية
+ */
+function settlePersonBalance(personName, note) {
+  const ss = getTargetSpreadsheet_();
+  const shPpl = ss.getSheetByName(SHEET_NAMES.PEOPLE);
+  if (!shPpl || shPpl.getLastRow() < 2) return { ok: false };
+  const rows = shPpl.getRange(2, 1, shPpl.getLastRow() - 1, 11).getValues();
+  const markTime = getTodayCairoStr_();
+  let updated = 0;
+  for (let i = 0; i < rows.length; i++) {
+    if (String(rows[i][2]).trim() === personName && String(rows[i][9]).trim() === 'نشط') {
+      shPpl.getRange(i + 2, 10).setValue(`مسوّى (${markTime})`);
+      updated++;
+    }
+  }
+  return { ok: true, settledCount: updated, person: personName, note: note || '' };
+}
+
+/**
+ * تحديث أسعار الصرف لأي صفوف أجنبية بدون سعر صرف
+ */
+function backfillMissingRatesInSheet() {
+  const ss = getTargetSpreadsheet_();
+  const shTx = ss.getSheetByName(SHEET_NAMES.TRANSACTIONS);
+  if (!shTx || shTx.getLastRow() < 2) return { ok: true, updated: 0 };
+  const rows = shTx.getRange(2, 1, shTx.getLastRow() - 1, 10).getValues();
+  let updated = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const cur = String(rows[i][6] || 'EGP');
+    const rt = Number(rows[i][7]) || 0;
+    const src = String(rows[i][9] || '');
+    if (cur !== 'EGP' && (rt <= 1 || src.indexOf('تقديري') >= 0)) {
+      const dt = normalizeDateStr_(rows[i][1]);
+      const fetched = getRateForDate(cur, dt);
+      if (fetched.ok) {
+        shTx.getRange(i + 2, 8).setValue(fetched.rate);
+        shTx.getRange(i + 2, 10).setValue(fetched.source);
+        updated++;
+      }
+    }
+  }
+  return { ok: true, updated: updated };
+}
+
+// =====================================================================
+// دليل الأشخاص: الإضافة، الحذف، وحفظ أرقام الواتساب في السحابة
+// =====================================================================
+
+function normalizeWhatsAppPhone_(rawPhone) {
+  let digits = String(rawPhone || '').replace(/[^\d]/g, '');
+  if (!digits) return '';
+  if (digits.indexOf('00') === 0) {
+    digits = digits.slice(2);
+  }
+  // Egyptian mobile numbers: 010/011/012/015xxxxxxxx -> 201xxxxxxxxx
+  if (digits.length === 11 && digits.indexOf('01') === 0) {
+    digits = '2' + digits;
+  }
+  return digits;
+}
+
+function ensurePeopleDirectorySheet_(ss) {
+  let sh = ss.getSheetByName(SHEET_NAMES.PEOPLE_DIRECTORY);
+  if (sh) return sh;
+
+  sh = ss.insertSheet(SHEET_NAMES.PEOPLE_DIRECTORY);
+  sh.setRightToLeft(true);
+  sh.getRange(1, 1, 1, 4).setValues([['الشخص', 'رقم الواتساب', 'الحالة', 'ملاحظات']])
+    .setFontWeight('bold')
+    .setBackground('#4338ca')
+    .setFontColor('#ffffff');
+  sh.setFrozenRows(1);
+
+  const seedSet = {};
+  KNOWN_PEOPLE.forEach((p) => { seedSet[p] = true; });
+  const shPpl = ss.getSheetByName(SHEET_NAMES.PEOPLE);
+  if (shPpl && shPpl.getLastRow() >= 2) {
+    const names = shPpl.getRange(2, 3, shPpl.getLastRow() - 1, 1).getValues();
+    names.forEach((r) => {
+      const nm = String(r[0] || '').trim();
+      if (nm) seedSet[nm] = true;
+    });
+  }
+
+  const rows = Object.keys(seedSet).map((p) => [p, '', 'نشط', '']);
+  if (rows.length > 0) {
+    sh.getRange(2, 1, rows.length, 4).setValues(rows);
+    sh.getRange(2, 2, rows.length, 1).setNumberFormat('@');
+  }
+  return sh;
+}
+
+function readPeopleDirectoryMap_(ss) {
+  const sh = ensurePeopleDirectorySheet_(ss);
+  const map = {};
+  if (!sh || sh.getLastRow() < 2) return map;
+  const rows = sh.getRange(2, 1, sh.getLastRow() - 1, 4).getValues();
+  rows.forEach((r) => {
+    const name = String(r[0] || '').trim();
+    if (!name) return;
+    map[name] = {
+      person: name,
+      phone: String(r[1] || '').trim(),
+      status: String(r[2] || 'نشط').trim() || 'نشط',
+      notes: String(r[3] || '').trim()
+    };
+  });
+  return map;
+}
+
+function ensurePersonInDirectory_(ss, personName, phone) {
+  const name = String(personName || '').trim();
+  if (!name) return;
+  const sh = ensurePeopleDirectorySheet_(ss);
+  const cleanPhone = normalizeWhatsAppPhone_(phone);
+  const lastRow = sh.getLastRow();
+  if (lastRow >= 2) {
+    const rows = sh.getRange(2, 1, lastRow - 1, 4).getValues();
+    for (let i = 0; i < rows.length; i++) {
+      if (String(rows[i][0]).trim() === name) {
+        sh.getRange(i + 2, 3).setValue('نشط');
+        if (cleanPhone) {
+          sh.getRange(i + 2, 2).setNumberFormat('@').setValue(cleanPhone);
+        }
+        return;
+      }
+    }
+  }
+  const r = lastRow + 1;
+  sh.getRange(r, 2).setNumberFormat('@');
+  sh.getRange(r, 1, 1, 4).setValues([[name, cleanPhone, 'نشط', '']]);
+}
+
+function addPersonToDirectory(personName, phone) {
+  const name = String(personName || '').trim();
+  if (!name) return { ok: false, error: 'من فضلك اكتب اسم الشخص.' };
+  const ss = getTargetSpreadsheet_();
+  ensurePersonInDirectory_(ss, name, phone);
+  const shPplSum = ss.getSheetByName(SHEET_NAMES.PEOPLE_SUMMARY);
+  ensurePersonInSummarySheet_(shPplSum, name);
+  SpreadsheetApp.flush();
+  return { ok: true, person: name, phone: normalizeWhatsAppPhone_(phone) };
+}
+
+function savePersonPhone(personName, phone) {
+  const name = String(personName || '').trim();
+  const cleanPhone = normalizeWhatsAppPhone_(phone);
+  if (!name) return { ok: false, error: 'اسم الشخص غير محدد.' };
+  if (!cleanPhone) return { ok: false, error: 'من فضلك أدخل رقم واتساب صحيح.' };
+  const ss = getTargetSpreadsheet_();
+  ensurePersonInDirectory_(ss, name, cleanPhone);
+  SpreadsheetApp.flush();
+  return { ok: true, person: name, phone: cleanPhone };
+}
+
+function deletePersonFromDirectory(personName, deleteHistory) {
+  const name = String(personName || '').trim();
+  if (!name) return { ok: false, error: 'اسم الشخص غير محدد.' };
+  const ss = getTargetSpreadsheet_();
+  const shDir = ensurePeopleDirectorySheet_(ss);
+  const shPpl = ss.getSheetByName(SHEET_NAMES.PEOPLE);
+  const shPplSum = ss.getSheetByName(SHEET_NAMES.PEOPLE_SUMMARY);
+
+  let hasRows = false;
+  if (shPpl && shPpl.getLastRow() >= 2) {
+    const rows = shPpl.getRange(2, 1, shPpl.getLastRow() - 1, 3).getValues();
+    if (deleteHistory) {
+      for (let i = rows.length - 1; i >= 0; i--) {
+        if (String(rows[i][2]).trim() === name) {
+          shPpl.deleteRow(i + 2);
+        }
+      }
+    } else {
+      hasRows = rows.some((r) => String(r[2]).trim() === name);
+    }
+  }
+
+  // Remove from ملخص الأشخاص
+  if (shPplSum && shPplSum.getLastRow() >= 2) {
+    const sumNames = shPplSum.getRange(2, 1, shPplSum.getLastRow() - 1, 1).getValues();
+    for (let i = sumNames.length - 1; i >= 0; i--) {
+      if (String(sumNames[i][0]).trim() === name) {
+        shPplSum.deleteRow(i + 2);
+      }
+    }
+  }
+
+  // Update or remove in دليل الأشخاص
+  if (shDir && shDir.getLastRow() >= 2) {
+    const dirRows = shDir.getRange(2, 1, shDir.getLastRow() - 1, 4).getValues();
+    for (let i = dirRows.length - 1; i >= 0; i--) {
+      if (String(dirRows[i][0]).trim() === name) {
+        if (hasRows && !deleteHistory) {
+          shDir.getRange(i + 2, 3).setValue('محذوف');
+        } else {
+          shDir.deleteRow(i + 2);
+        }
+      }
+    }
+  }
+
+  SpreadsheetApp.flush();
+  return { ok: true, deletedPerson: name, deletedHistory: Boolean(deleteHistory) };
+}

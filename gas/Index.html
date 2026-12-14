@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f4c81" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>حساباتي الذكية — الإدخال الصوتي والداشبورد</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <?!= include('Styles'); ?>
+</head>
+<body>
+  <div id="toast" class="toast"></div>
+
+  <!-- Auth Gate (used on standalone GitHub Pages or anonymous access) -->
+  <div id="authGate" class="auth-gate" style="display:none;">
+    <div style="font-size:2.4rem; margin-bottom:6px;">🔐</div>
+    <h2 style="margin:0 0 6px 0; color:var(--primary);">حساباتي الذكية</h2>
+    <p style="font-size:0.86rem; color:var(--muted); margin:0 0 16px 0;">
+      أدخل رمز الدخول السري للاتصال بحسابك في Google Sheets (يُحفظ على جهازك مرة واحدة فقط).
+    </p>
+    <div class="field" style="text-align:right; margin-bottom:10px;">
+      <label>رابط Google Apps Script (Web App URL)</label>
+      <input type="url" id="authGasUrl" dir="ltr" placeholder="https://script.google.com/macros/s/.../exec" />
+    </div>
+    <div class="field" style="text-align:right; margin-bottom:14px;">
+      <label>رمز الدخول السري (Passcode)</label>
+      <input type="password" id="authTokenInput" dir="ltr" placeholder="أدخل الرمز الذي حددته في الشيت" onkeydown="if(event.key==='Enter') submitAuthLogin()" />
+    </div>
+    <button id="btnAuthLogin" class="btn btn-primary" style="width:100%;" onclick="submitAuthLogin()">🔓 دخول وفتح المنصة</button>
+    <p id="authErrorMsg" style="color:var(--danger); font-size:0.84rem; margin-top:10px; min-height:20px;"></p>
+    <p style="font-size:0.75rem; color:var(--muted); margin-top:10px;">
+      لتعيين الرمز لأول مرة: افتح Google Sheet ← قائمة <strong>💰 حساباتي الذكية</strong> ← <strong>🔑 تعيين رمز الدخول</strong>.
+    </p>
+  </div>
+
+  <div id="mainAppShell" style="display:none;">
+    <!-- Top Navigation -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <span style="font-size:1.6rem;">💰</span>
+          <div>
+            <div class="brand-title">حساباتي الذكية</div>
+            <div class="brand-sub" id="engineSubtitle">إدخال صوتي ذكي • متعدد العملات • يعمل من الموبايل واللابتوب</div>
+          </div>
+        </div>
+        <nav class="desktop-nav">
+          <button class="nav-btn active" onclick="switchTab('voice', this)">🎙️ الإدخال الصوتي</button>
+          <button class="nav-btn" onclick="switchTab('dashboard', this)">📊 الداشبورد والفلاتر</button>
+          <button class="nav-btn" onclick="switchTab('people', this)">👥 حسابات الأشخاص</button>
+          <button class="nav-btn" onclick="switchTab('wallets', this)">💱 العملات والذهب</button>
+          <button class="nav-btn" onclick="switchTab('settings', this)">⚙️ الإعدادات</button>
+        </nav>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- TAB 1: VOICE & SMART ENTRY -->
+      <section id="tab-voice" class="tab-panel active">
+        <div class="card">
+          <div class="card-title">
+            <span>🎙️ سجّل بصوتك أو اكتب معاملتك بالعامية</span>
+            <span style="font-size:0.8rem; color:var(--muted);">التاريخ الافتراضي: <strong id="todayBadge" class="ltr">...</strong></span>
+          </div>
+
+          <div class="voice-hero">
+            <div class="mic-row">
+              <button id="btnSpeechMic" class="mic-btn" onclick="toggleSpeechRecognition()" title="التحدث بالميكروفون المباشر">🎙️</button>
+              <button id="btnAudioBlob" class="btn btn-outline" onclick="toggleAudioBlobRecording()" title="تسجيل ملف صوتي لـ Gemini">
+                🔴 تسجيل صوتي (Gemini)
+              </button>
+              <label class="btn btn-outline" for="audioFileCapture" style="cursor:pointer;" title="تسجيل أو رفع ملف صوتي من الموبايل">
+                📎 ملف صوتي (Gemini)
+              </label>
+              <input id="audioFileCapture" type="file" accept="audio/*" capture style="display:none;" onchange="handleAudioFileUpload(this)" />
+            </div>
+            <div id="micStatus" class="mic-status">اضغط على الميكروفون وتكلم بحرية (مثال: صرفت 500 جنيه فواكه النهاردة)</div>
+
+            <textarea id="voiceInput" class="voice-textarea" placeholder="هيظهر كلامك هنا فورياً... أو اكتب / استعمل ميكروفون الكيبورد ثم اضغط تحليل"></textarea>
+
+            <div style="display:flex; gap:10px; justify-content:center; margin-top:12px; flex-wrap:wrap;">
+              <button id="btnAnalyze" class="btn btn-primary" onclick="analyzeCurrentText()">✨ تحليل وترجمة على الجداول</button>
+              <button class="btn btn-outline" onclick="addEmptyDraftCard()">➕ إضافة بند يدوي</button>
+              <button class="btn btn-outline" onclick="clearVoiceDrafts()">🗑️ مسح</button>
+            </div>
+
+            <div class="chips">
+              <button class="chip" onclick="useSample('صرفت 500 جنيه فواكه النهاردة')">صرفت 500 جنيه فواكه النهاردة</button>
+              <button class="chip" onclick="useSample('جبت فطار بـ 65 جنيه ومواصلات الكلية بـ 40 جنيه إمبارح')">فطار 65 ومواصلات 40 إمبارح</button>
+              <button class="chip" onclick="useSample('جالي راتب مؤشرات 5000 ريال النهاردة')">جالي راتب مؤشرات 5000 ريال</button>
+              <button class="chip" onclick="useSample('أخدت من الحاج 2000 جنيه إمبارح')">أخدت من الحاج 2000 جنيه إمبارح</button>
+              <button class="chip" onclick="useSample('اديت أحمد 500 دولار سلفة')">اديت أحمد 500 دولار سلفة</button>
+              <button class="chip" onclick="useSample('غيرت 500 ريال بـ 7200 جنيه')">غيرت 500 ريال بـ 7200 جنيه</button>
+              <button class="chip" onclick="useSample('اشتريت سبيكة دهب 5 جرام')">اشتريت سبيكة دهب 5 جرام</button>
+            </div>
+          </div>
+
+          <!-- Review Drafts Area -->
+          <div id="draftsSection" style="display:none;">
+            <div class="card-title">
+              <span>📝 مراجعة وتعديل البيانات قبل الحفظ (<span id="draftsCount">0</span>)</span>
+              <span id="parserEngineBadge" class="badge badge-ok"></span>
+            </div>
+            <div id="draftsContainer"></div>
+            <div style="display:flex; gap:10px; justify-content:flex-end; margin-top:12px; flex-wrap:wrap;">
+              <button class="btn btn-outline" onclick="addEmptyDraftCard()">➕ إضافة بند آخر</button>
+              <button id="btnSaveAll" class="btn btn-success" onclick="submitAllDrafts()">✅ اعتماد وحفظ في جوجل شيت</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Quick Today / Recent preview -->
+        <div class="card">
+          <div class="card-title">
+            <span>🕒 آخر المعاملات المسجلة</span>
+            <button class="btn btn-sm btn-outline" onclick="refreshAllData(false)">🔄 تحديث</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>التاريخ</th>
+                  <th>النوع</th>
+                  <th>البيان</th>
+                  <th>التصنيف</th>
+                  <th>المبلغ الأصلي</th>
+                  <th>المقابل بالجنيه</th>
+                  <th>الشخص</th>
+                </tr>
+              </thead>
+              <tbody id="quickRecentBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: DASHBOARD & FILTERS -->
+      <section id="tab-dashboard" class="tab-panel">
+        <div class="card">
+          <div class="card-title">
+            <span>🔍 فلاتر الداشبورد والفترة الزمنية</span>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button class="btn btn-sm btn-outline" onclick="setQuickPeriod('this_month')">هذا الشهر</button>
+              <button class="btn btn-sm btn-outline" onclick="setQuickPeriod('last_month')">الشهر الماضي</button>
+              <button class="btn btn-sm btn-outline" onclick="setQuickPeriod('last_90')">آخر 3 شهور</button>
+              <button class="btn btn-sm btn-outline" onclick="setQuickPeriod('this_year')">هذه السنة</button>
+              <button class="btn btn-sm btn-outline" onclick="setQuickPeriod('all')">كل التاريخ</button>
+            </div>
+          </div>
+          <div class="grid-4" style="margin-bottom:10px;">
+            <div class="field">
+              <label>من تاريخ</label>
+              <input type="date" id="fltStart" onchange="applyDashboardFilters()" />
+            </div>
+            <div class="field">
+              <label>إلى تاريخ</label>
+              <input type="date" id="fltEnd" onchange="applyDashboardFilters()" />
+            </div>
+            <div class="field">
+              <label>النوع</label>
+              <select id="fltType" onchange="applyDashboardFilters()">
+                <option value="الكل">الكل</option>
+                <option value="مصروف">مصروف</option>
+                <option value="إيراد">إيراد</option>
+                <option value="أشخاص">أشخاص</option>
+                <option value="تغيير عملة">تغيير عملة</option>
+                <option value="ذهب واستثمار">ذهب واستثمار</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>التصنيف</label>
+              <select id="fltCategory" onchange="applyDashboardFilters()"></select>
+            </div>
+          </div>
+          <div class="grid-3">
+            <div class="field">
+              <label>العملة</label>
+              <select id="fltCurrency" onchange="applyDashboardFilters()"></select>
+            </div>
+            <div class="field">
+              <label>الشخص المرتبط</label>
+              <select id="fltPerson" onchange="applyDashboardFilters()"></select>
+            </div>
+            <div class="field">
+              <label>بحث في الوصف والملاحظات</label>
+              <input type="text" id="fltSearch" placeholder="مثال: فواكه، تقويم، الحاج..." oninput="debounceFilter()" />
+            </div>
+          </div>
+        </div>
+
+        <!-- KPIs -->
+        <div class="grid-4" style="margin-bottom:16px;">
+          <div class="kpi kpi-exp">
+            <div class="kpi-label">إجمالي المصروفات (مكافئ EGP)</div>
+            <div class="kpi-val ltr" id="kpiExp">0</div>
+          </div>
+          <div class="kpi kpi-inc">
+            <div class="kpi-label">إجمالي الإيرادات (مكافئ EGP)</div>
+            <div class="kpi-val ltr" id="kpiInc">0</div>
+          </div>
+          <div class="kpi kpi-net">
+            <div class="kpi-label">صافي الفترة (EGP)</div>
+            <div class="kpi-val ltr" id="kpiNet">0</div>
+          </div>
+          <div class="kpi kpi-gold">
+            <div class="kpi-label">الذهب والاستثمار / عدد العمليات</div>
+            <div class="kpi-val ltr" id="kpiGold">0</div>
+          </div>
+        </div>
+
+        <!-- Charts -->
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">🏷️ توزيع المصروفات حسب التصنيف</div>
+            <div id="categoryBars"></div>
+          </div>
+          <div class="card">
+            <div class="card-title">📈 الإيرادات مقابل المصروفات شهرياً (EGP)</div>
+            <div id="monthlyChartWrap" style="width:100%; overflow-x:auto;"></div>
+          </div>
+        </div>
+
+        <!-- Filtered Table -->
+        <div class="card">
+          <div class="card-title">
+            <span>📋 سجل المعاملات المطابقة للفلاتر (<span id="filteredCount">0</span>)</span>
+          </div>
+          <div class="table-wrap" style="max-height:430px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>التاريخ</th>
+                  <th>النوع</th>
+                  <th>البيان</th>
+                  <th>التصنيف</th>
+                  <th>الأصلي</th>
+                  <th>سعر الصرف</th>
+                  <th>المكافئ EGP</th>
+                  <th>الشخص</th>
+                  <th>إجراء</th>
+                </tr>
+              </thead>
+              <tbody id="dashTxBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: PEOPLE LEDGER, MANAGEMENT & WHATSAPP -->
+      <section id="tab-people" class="tab-panel">
+        <div class="card">
+          <div class="card-title">
+            <span>👥 ملخص حساباتي مع الأشخاص (ليك كام وعليك كام)</span>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button class="btn btn-sm btn-primary" onclick="toggleAddPersonPanel()">➕ إضافة شخص جديد</button>
+              <button class="btn btn-sm btn-outline" onclick="quickNewPersonTx('')">📝 تسجيل معاملة لشخص</button>
+            </div>
+          </div>
+
+          <!-- Inline Add Person Form -->
+          <div id="addPersonPanel" class="inline-panel" style="display:none;">
+            <div style="font-weight:700; margin-bottom:8px;">➕ إضافة شخص جديد (أو إعادة تفعيل شخص محذوف)</div>
+            <div class="grid-3" style="align-items:end;">
+              <div class="field">
+                <label>اسم الشخص</label>
+                <input type="text" id="newPersonName" placeholder="مثال: كريم / عمي محمود" />
+              </div>
+              <div class="field">
+                <label>رقم الواتساب (اختياري — يُحفظ للتقارير)</label>
+                <input type="tel" id="newPersonPhone" dir="ltr" placeholder="01012345678 أو 2010..." />
+              </div>
+              <div style="display:flex; gap:8px;">
+                <button class="btn btn-success" onclick="submitNewPerson()">💾 حفظ الشخص</button>
+                <button class="btn btn-outline" onclick="toggleAddPersonPanel(false)">إلغاء</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="peopleCardsGrid" class="grid-3"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>📒 كشف حساب تفصيلي: <span id="selectedPersonLabel">جميع الأشخاص</span></span>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <select id="pplFilterSelect" onchange="renderPeopleLedgerTable()" style="padding:6px 10px; border-radius:8px; border:1px solid #cbd5e1; font-family:inherit;">
+                <option value="الكل">جميع الأشخاص</option>
+              </select>
+              <select id="pplCycleSelect" onchange="renderPeopleLedgerTable()" style="padding:6px 10px; border-radius:8px; border:1px solid #cbd5e1; font-family:inherit;">
+                <option value="نشط">الدورة النشطة فقط</option>
+                <option value="الكل">الكل (شامل الأرشيف المسوى)</option>
+              </select>
+              <button id="btnSettlePerson" class="btn btn-sm btn-accent" style="display:none;" onclick="confirmSettlePerson()">🤝 تسوية وإغلاق الحساب</button>
+              <button id="btnDeletePersonDetail" class="btn btn-sm btn-danger" style="display:none;" onclick="confirmDeleteSelectedPerson()">🗑️ حذف الشخص</button>
+            </div>
+          </div>
+
+          <!-- WhatsApp Report Bar for Selected Person -->
+          <div id="personWaBar" class="wa-bar" style="display:none;">
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <span>📱 <strong>رقم واتساب (<span id="waPersonNameSpan"></span>):</strong></span>
+              <input type="tel" id="waPhoneInput" dir="ltr" placeholder="01012345678" style="padding:6px 10px; border-radius:8px; border:1px solid #16a34a; font-family:inherit; width:170px;" />
+              <button class="btn btn-sm btn-outline" onclick="saveSelectedPersonPhone()">💾 حفظ الرقم</button>
+            </div>
+            <button class="btn btn-sm btn-wa" onclick="sendPersonWhatsAppReport()">📲 إرسال تقرير المعاملات واتساب</button>
+          </div>
+
+          <div class="table-wrap" style="max-height:420px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>التاريخ</th>
+                  <th>الشخص</th>
+                  <th>الاتجاه</th>
+                  <th>المبلغ الأصلي</th>
+                  <th>سعر الصرف</th>
+                  <th>الأثر (EGP)</th>
+                  <th>الدورة</th>
+                  <th>السبب والملاحظات</th>
+                </tr>
+              </thead>
+              <tbody id="peopleLedgerBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: WALLETS & CURRENCIES & GOLD -->
+      <section id="tab-wallets" class="tab-panel">
+        <div class="card">
+          <div class="card-title">
+            <span>💱 الأرصدة الأجنبية والذهب (بتسعير مباشر من الإنترنت اليوم)</span>
+            <span style="font-size:0.95rem; font-weight:700; color:var(--accent);">
+              إجمالي المحفظة: <span id="totalPortfolioVal" class="ltr">0 EGP</span>
+            </span>
+          </div>
+          <div id="walletsGrid" class="grid-3"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">📜 سجل حركات العملات والذهب</div>
+          <div class="table-wrap" style="max-height:420px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>التاريخ</th>
+                  <th>نوع العملية</th>
+                  <th>العملة/الأصل</th>
+                  <th>المبلغ</th>
+                  <th>سعر الصرف</th>
+                  <th>المكافئ EGP</th>
+                  <th>المصدر</th>
+                  <th>الملاحظات</th>
+                </tr>
+              </thead>
+              <tbody id="fxHistoryBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: SETTINGS & LEARNED RULES -->
+      <section id="tab-settings" class="tab-panel">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">🤖 إعدادات الذكاء الاصطناعي (Gemini AI)</div>
+            <p style="font-size:0.86rem; color:var(--muted); margin-top:0;">
+              يعمل المحرك المدمج مجاناً بدون أي مفتاح. وإذا أضفت مفتاح <strong>Gemini API Key</strong> مجاني من Google AI Studio، يتم حفظه في سحابة جوجل (Script Properties) ليعمل تلقائياً من <strong>الموبايل واللابتوب</strong>.
+            </p>
+            <div class="field" style="margin-bottom:10px;">
+              <label>Gemini API Key (الحالة الحالية: <span id="geminiStatusBadge">غير مفعل</span>)</label>
+              <input type="password" id="geminiKeyInput" placeholder="AIzaSy..." dir="ltr" />
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button class="btn btn-primary" onclick="saveGeminiKey()">💾 حفظ المفتاح على السحابة</button>
+              <button class="btn btn-danger" onclick="clearGeminiKey()">🗑️ مسح المفتاح</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">🔐 رمز الدخول وصيانة أسعار الصرف</div>
+            <div class="field" style="margin-bottom:10px;">
+              <label>تعيين / تغيير رمز الدخول لتطبيق GitHub Pages</label>
+              <div style="display:flex; gap:8px;">
+                <input type="password" id="newWebTokenInput" dir="ltr" placeholder="رمز سري جديد..." />
+                <button class="btn btn-primary" onclick="updateWebPasscode()">🔑 حفظ الرمز</button>
+              </div>
+            </div>
+            <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:12px;">
+              <button class="btn btn-accent" onclick="runBackfillRates()">🔄 تحديث الأسعار المفقودة</button>
+              <button class="btn btn-outline" onclick="refreshAllData(false)">♻️ إعادة تحميل الشيت</button>
+              <button id="btnLogoutExt" class="btn btn-danger" style="display:none;" onclick="logoutExternalApp()">🚪 تسجيل الخروج</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">🧠 القواعد المتعلمة من بياناتك (التصنيفات والقواعد)</div>
+          <div class="table-wrap" style="max-height:360px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>الكلمة المفتاحية / اسم الحاجة</th>
+                  <th>التصنيف الموحد</th>
+                  <th>النوع الافتراضي</th>
+                  <th>العملة</th>
+                  <th>الشخص</th>
+                  <th>مرات التكرار</th>
+                </tr>
+              </thead>
+              <tbody id="rulesBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Mobile Bottom Nav -->
+    <nav class="mobile-nav">
+      <button class="mnav-btn active" onclick="switchTab('voice', this)"><span class="mnav-icon">🎙️</span><span>إدخال</span></button>
+      <button class="mnav-btn" onclick="switchTab('dashboard', this)"><span class="mnav-icon">📊</span><span>داشبورد</span></button>
+      <button class="mnav-btn" onclick="switchTab('people', this)"><span class="mnav-icon">👥</span><span>الأشخاص</span></button>
+      <button class="mnav-btn" onclick="switchTab('wallets', this)"><span class="mnav-icon">💱</span><span>العملات</span></button>
+      <button class="mnav-btn" onclick="switchTab('settings', this)"><span class="mnav-icon">⚙️</span><span>إعدادات</span></button>
+    </nav>
+  </div>
+
+  <script>
+    window.__TRUSTED_HOST__ = <?!= typeof IS_TRUSTED_HOST !== 'undefined' && IS_TRUSTED_HOST ? 'true' : 'false' ?>;
+    window.__DEFAULT_GAS_URL__ = 'https://script.google.com/macros/s/AKfycbxQ6BA9GQ5wIHFQSFKdaFsNO_Z2KYSlt53CWpeAhwMTzs7Di6qPg6yMoZ9clzbwq-AO5Q/exec';
+  </script>
+  <?!= include('Client'); ?>
+</body>
+</html>
