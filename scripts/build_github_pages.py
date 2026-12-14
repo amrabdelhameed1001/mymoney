@@ -1,17 +1,89 @@
 """
-Builds the standalone GitHub Pages PWA (`docs/index.html` and `docs/manifest.json`)
-directly from the canonical `gas/` UI templates so there is zero duplicated code.
+Builds the standalone GitHub Pages PWA (`docs/index.html`, `docs/manifest.json`,
+and PNG app icons) directly from the canonical `gas/` UI templates.
 """
 import json
 from pathlib import Path
+from PIL import Image, ImageDraw
 
 ROOT = Path(r"d:\AMR\mymoney")
 GAS_DIR = ROOT / "gas"
 DOCS_DIR = ROOT / "docs"
 
 
+def generate_png_icon(size: int, dest: Path) -> None:
+    """Render a clean antialiased app icon PNG for browser favicons and mobile home screens."""
+    scale = 4
+    s = size * scale
+    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    # Gradient rounded background (#0f4c81 -> #0f766e)
+    bg = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    bg_draw = ImageDraw.Draw(bg)
+    for y in range(s):
+        t = y / max(s - 1, 1)
+        r = int(15 * (1 - t) + 15 * t)
+        g = int(76 * (1 - t) + 118 * t)
+        b = int(129 * (1 - t) + 110 * t)
+        bg_draw.line([(0, y), (s, y)], fill=(r, g, b, 255))
+
+    mask = Image.new("L", (s, s), 0)
+    mask_draw = ImageDraw.Draw(mask)
+    pad = int(s * 0.04)
+    radius = int(s * 0.22)
+    mask_draw.rounded_rectangle([pad, pad, s - pad, s - pad], radius=radius, fill=255)
+    img.paste(bg, (0, 0), mask)
+
+    # Wallet body
+    wx0, wy0, wx1, wy1 = int(s * 0.18), int(s * 0.34), int(s * 0.82), int(s * 0.78)
+    draw.rounded_rectangle(
+        [wx0, wy0, wx1, wy1],
+        radius=int(s * 0.1),
+        fill=(255, 255, 255, 45),
+        outline=(255, 255, 255, 190),
+        width=max(2, int(s * 0.025)),
+    )
+
+    # Golden coin badge on top-center
+    cx, cy = int(s * 0.44), int(s * 0.36)
+    cr = int(s * 0.17)
+    draw.ellipse(
+        [cx - cr, cy - cr, cx + cr, cy + cr],
+        fill=(250, 204, 21, 255),
+        outline=(255, 255, 255, 255),
+        width=max(2, int(s * 0.025)),
+    )
+    # Inner coin ring
+    ir = int(cr * 0.65)
+    draw.ellipse(
+        [cx - ir, cy - ir, cx + ir, cy + ir],
+        outline=(146, 64, 14, 220),
+        width=max(2, int(s * 0.02)),
+    )
+
+    # Wallet clasp + dot
+    clx0, cly0, clx1, cly1 = int(s * 0.58), int(s * 0.48), int(s * 0.84), int(s * 0.65)
+    draw.rounded_rectangle(
+        [clx0, cly0, clx1, cly1],
+        radius=int(s * 0.085),
+        fill=(15, 76, 129, 255),
+        outline=(255, 255, 255, 210),
+        width=max(2, int(s * 0.02)),
+    )
+    dx, dy, dr = int(s * 0.66), int(s * 0.565), int(s * 0.032)
+    draw.ellipse([dx - dr, dy - dr, dx + dr, dy + dr], fill=(253, 224, 71, 255))
+
+    final_img = img.resize((size, size), Image.Resampling.LANCZOS)
+    final_img.save(dest, "PNG")
+
+
 def build() -> None:
     DOCS_DIR.mkdir(parents=True, exist_ok=True)
+
+    generate_png_icon(192, DOCS_DIR / "icon-192.png")
+    generate_png_icon(512, DOCS_DIR / "icon-512.png")
+    generate_png_icon(64, DOCS_DIR / "favicon.png")
 
     index_src = (GAS_DIR / "Index.html").read_text(encoding="utf-8")
     styles_src = (GAS_DIR / "Styles.html").read_text(encoding="utf-8")
@@ -24,11 +96,19 @@ def build() -> None:
         "<?!= typeof IS_TRUSTED_HOST !== 'undefined' && IS_TRUSTED_HOST ? 'true' : 'false' ?>",
         "false",
     )
-    # Inject PWA manifest link into head
-    out = out.replace(
-        "<title>",
-        '<link rel="manifest" href="manifest.json" />\n  <title>',
+
+    # Replace data-URI favicon with clean dedicated icon files + PWA manifest
+    icon_links = (
+        '<link rel="manifest" href="manifest.json" />\n'
+        '  <link rel="icon" type="image/svg+xml" href="icon.svg" />\n'
+        '  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />\n'
+        '  <link rel="apple-touch-icon" href="icon-192.png" />\n'
+        '  <title>'
     )
+    out = out.replace("<title>", icon_links, 1)
+    # Remove the inline GAS data-URI link so browsers pick icon.svg / icon-192.png cleanly
+    import re
+    out = re.sub(r'\s*<link rel="icon" type="image/svg\+xml" href="data:image/svg\+xml,[^"]*"\s*/>\s*', "\n", out)
 
     (DOCS_DIR / "index.html").write_text(out, encoding="utf-8")
 
@@ -41,11 +121,16 @@ def build() -> None:
         "theme_color": "#0f4c81",
         "lang": "ar",
         "dir": "rtl",
+        "icons": [
+            {"src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+            {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+            {"src": "icon.svg", "sizes": "any", "type": "image/svg+xml"},
+        ],
     }
     (DOCS_DIR / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    print(f"Built {DOCS_DIR / 'index.html'} ({len(out)} bytes)")
+    print(f"Built {DOCS_DIR / 'index.html'} ({len(out)} bytes) + PNG/SVG icons")
 
 
 if __name__ == "__main__":
