@@ -215,11 +215,13 @@ function saveApprovedTransactions(items) {
     });
 
     SpreadsheetApp.flush();
+    invalidateAppCache_();
     return {
       ok: true,
       savedCount: savedIds.length,
       savedIds: savedIds,
-      message: `تم حفظ ${savedIds.length} معاملة بنجاح في الشيت.`
+      message: `تم حفظ ${savedIds.length} معاملة بنجاح في الشيت.`,
+      freshData: getDashboardAndAppData({})
     };
   } finally {
     lock.releaseLock();
@@ -334,14 +336,64 @@ function ensureAhmedLedgerMigrated_(ss) {
   }
 }
 
-/**
- * جلب كافة بيانات الداشبورد والأشخاص والمحافظ للواجهة في استدعاء واحد سريع
- */
-function getDashboardAndAppData(filters) {
-  const f = filters || {};
+// =====================================================================
+// الكاش السريع في السحابة (CacheService) لتقليل زمن التحميل من ثوانٍ إلى أجزاء من الثانية
+// =====================================================================
+
+function putChunkedCache_(keyPrefix, jsonStr, ttlSeconds) {
+  try {
+    const cache = CacheService.getScriptCache();
+    const chunkSize = 85000;
+    const chunks = [];
+    for (let i = 0; i < jsonStr.length; i += chunkSize) {
+      chunks.push(jsonStr.slice(i, i + chunkSize));
+    }
+    const batch = {};
+    batch[`${keyPrefix}_LEN`] = String(chunks.length);
+    for (let i = 0; i < chunks.length; i++) {
+      batch[`${keyPrefix}_${i}`] = chunks[i];
+    }
+    cache.putAll(batch, ttlSeconds || 300);
+  } catch (e) {}
+}
+
+function getChunkedCache_(keyPrefix) {
+  try {
+    const cache = CacheService.getScriptCache();
+    const lenStr = cache.get(`${keyPrefix}_LEN`);
+    if (!lenStr) return null;
+    const count = Number(lenStr);
+    if (!count || count <= 0 || count > 10) return null;
+    const keys = [];
+    for (let i = 0; i < count; i++) keys.push(`${keyPrefix}_${i}`);
+    const map = cache.getAll(keys);
+    let full = '';
+    for (let i = 0; i < count; i++) {
+      if (!map[keys[i]]) return null;
+      full += map[keys[i]];
+    }
+    return JSON.parse(full);
+  } catch (e) {
+    return null;
+  }
+}
+
+function invalidateAppCache_() {
+  try {
+    const cache = CacheService.getScriptCache();
+    cache.removeAll(['APP_SNAP_V2_LEN', 'APP_SNAP_V2_0', 'APP_SNAP_V2_1', 'APP_SNAP_V2_2', 'APP_SNAP_V2_3']);
+  } catch (e) {}
+}
+
+function getRawAppSnapshot_(forceRefresh) {
+  if (!forceRefresh) {
+    const cached = getChunkedCache_('APP_SNAP_V2');
+    if (cached) return cached;
+  }
+
   const ss = getTargetSpreadsheet_();
   ensureAhmedLedgerMigrated_(ss);
-  const liveRates = getLivePortfolioRates();
+  const liveRates = getLivePortfolioRates(Boolean(forceRefresh));
 
   // 1) Read Transactions
   const shTx = ss.getSheetByName(SHEET_NAMES.TRANSACTIONS);
@@ -373,84 +425,10 @@ function getDashboardAndAppData(filters) {
       });
     }
   }
+  allTx.sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
 
-  // Apply filters
-  const startDate = f.startDate || '';
-  const endDate = f.endDate || '';
-  const typeFilter = f.type || 'الكل';
-  const catFilter = f.category || 'الكل';
-  const curFilter = f.currency || 'الكل';
-  const personFilter = f.person || 'الكل';
-  const searchQ = normalizeArabicDigitsAndText_(f.search || '').toLowerCase();
-
-  const filtered = allTx.filter((t) => {
-    if (startDate && t.date < startDate) return false;
-    if (endDate && t.date > endDate) return false;
-    if (typeFilter !== 'الكل' && t.type !== typeFilter) return false;
-    if (catFilter !== 'الكل' && t.category !== catFilter) return false;
-    if (curFilter !== 'الكل' && t.currency !== curFilter) return false;
-    if (personFilter !== 'الكل' && t.person !== personFilter) return false;
-    if (searchQ) {
-      const hay = normalizeArabicDigitsAndText_(`${t.item} ${t.category} ${t.person} ${t.notes}`).toLowerCase();
-      if (hay.indexOf(searchQ) < 0) return false;
-    }
-    return true;
-  });
-
-  // Aggregate KPIs, Categories, Monthly Trend
-  let totalExpensesEgp = 0;
-  let totalIncomeEgp = 0;
-  let totalGoldInvestEgp = 0;
-  const catTotals = {};
-  const monthTotals = {};
-  const curTotals = {};
-
-  filtered.forEach((t) => {
-    if (t.type === 'مصروف') {
-      totalExpensesEgp += t.egpValue;
-      catTotals[t.category] = catTotals[t.category] || { category: t.category, totalEgp: 0, count: 0 };
-      catTotals[t.category].totalEgp += t.egpValue;
-      catTotals[t.category].count += 1;
-    } else if (t.type === 'إيراد') {
-      totalIncomeEgp += t.egpValue;
-    } else if (t.type === 'ذهب واستثمار') {
-      totalGoldInvestEgp += t.egpValue;
-    }
-
-    if (t.type === 'مصروف' || t.type === 'إيراد') {
-      monthTotals[t.month] = monthTotals[t.month] || { month: t.month, expensesEgp: 0, incomeEgp: 0 };
-      if (t.type === 'مصروف') monthTotals[t.month].expensesEgp += t.egpValue;
-      if (t.type === 'إيراد') monthTotals[t.month].incomeEgp += t.egpValue;
-    }
-
-    curTotals[t.currency] = curTotals[t.currency] || { currency: t.currency, expenses: 0, income: 0 };
-    if (t.type === 'مصروف') curTotals[t.currency].expenses += t.amount;
-    if (t.type === 'إيراد') curTotals[t.currency].income += t.amount;
-  });
-
-  const categoryBreakdown = Object.values(catTotals)
-    .sort((a, b) => b.totalEgp - a.totalEgp)
-    .map((c) => ({
-      category: c.category,
-      totalEgp: Math.round(c.totalEgp * 100) / 100,
-      count: c.count,
-      percent: totalExpensesEgp > 0 ? Math.round((c.totalEgp / totalExpensesEgp) * 1000) / 10 : 0
-    }));
-
-  const monthlyTrend = Object.values(monthTotals)
-    .sort((a, b) => a.month.localeCompare(b.month))
-    .slice(-12);
-
-  // Sort filtered rows newest first for display
-  const recentTransactions = filtered
-    .slice()
-    .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id))
-    .slice(0, 200);
-
-  // 2) Read People Directory (names, WhatsApp numbers, active/deleted status)
+  // 2) Read People Directory + Ledger
   const dirMap = readPeopleDirectoryMap_(ss);
-
-  // 3) Read People Ledger & compute per-person balances across currencies
   const shPpl = ss.getSheetByName(SHEET_NAMES.PEOPLE);
   const peopleEntries = [];
   const peopleMap = {};
@@ -510,7 +488,6 @@ function getDashboardAndAppData(filters) {
     }
   }
 
-  // Include active people from directory even if 0 balance/transactions
   Object.keys(dirMap).forEach((pName) => {
     const d = dirMap[pName];
     if (d.status === 'محذوف') return;
@@ -590,13 +567,116 @@ function getDashboardAndAppData(filters) {
     };
   });
 
+  const activeSheetUrl = ss.getUrl() || `https://docs.google.com/spreadsheets/d/${ss.getId()}/edit`;
+  const origId = typeof ORIGINAL_SPREADSHEET_ID !== 'undefined' ? ORIGINAL_SPREADSHEET_ID : '1dWYokjW3QVkTUiPeuS-3W_AQB8fKpgxxzWrfQsPLCpA';
+  const originalSheetUrl = `https://docs.google.com/spreadsheets/d/${origId}/edit`;
+
+  const snap = {
+    todayStr: getTodayCairoStr_(),
+    allTx: allTx,
+    peopleList: Object.keys(peopleMap),
+    peopleSummary: peopleSummary,
+    peopleEntries: peopleEntries.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 150),
+    wallets: wallets,
+    totalPortfolioEgp: Math.round(totalPortfolioEgp * 100) / 100,
+    fxHistory: fxHistory.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 80),
+    learnedRules: loadLearnedRulesSafe_().slice(0, 100),
+    sheetUrls: {
+      activeName: ss.getName() || 'حساباتي_المنصة_الذكية',
+      activeUrl: activeSheetUrl,
+      originalName: 'حساباتى (الشيت الأصلي القديم)',
+      originalUrl: originalSheetUrl
+    }
+  };
+
+  putChunkedCache_('APP_SNAP_V2', JSON.stringify(snap), 300);
+  return snap;
+}
+
+/**
+ * جلب كافة بيانات الداشبورد والأشخاص والمحافظ للواجهة في استدعاء واحد فائق السرعة
+ */
+function getDashboardAndAppData(filters) {
+  const f = filters || {};
+  const snap = getRawAppSnapshot_(Boolean(f.forceRefresh));
+  const allTx = snap.allTx || [];
+
+  const startDate = f.startDate || '';
+  const endDate = f.endDate || '';
+  const typeFilter = f.type || 'الكل';
+  const catFilter = f.category || 'الكل';
+  const curFilter = f.currency || 'الكل';
+  const personFilter = f.person || 'الكل';
+  const searchQ = normalizeArabicDigitsAndText_(f.search || '').toLowerCase();
+
+  const hasFilter = Boolean(startDate || endDate || typeFilter !== 'الكل' || catFilter !== 'الكل' || curFilter !== 'الكل' || personFilter !== 'الكل' || searchQ);
+  const filtered = hasFilter
+    ? allTx.filter((t) => {
+        if (startDate && t.date < startDate) return false;
+        if (endDate && t.date > endDate) return false;
+        if (typeFilter !== 'الكل' && t.type !== typeFilter) return false;
+        if (catFilter !== 'الكل' && t.category !== catFilter) return false;
+        if (curFilter !== 'الكل' && t.currency !== curFilter) return false;
+        if (personFilter !== 'الكل' && t.person !== personFilter) return false;
+        if (searchQ) {
+          const hay = normalizeArabicDigitsAndText_(`${t.item} ${t.category} ${t.person} ${t.notes}`).toLowerCase();
+          if (hay.indexOf(searchQ) < 0) return false;
+        }
+        return true;
+      })
+    : allTx;
+
+  let totalExpensesEgp = 0;
+  let totalIncomeEgp = 0;
+  let totalGoldInvestEgp = 0;
+  const catTotals = {};
+  const monthTotals = {};
+  const curTotals = {};
+
+  filtered.forEach((t) => {
+    if (t.type === 'مصروف') {
+      totalExpensesEgp += t.egpValue;
+      catTotals[t.category] = catTotals[t.category] || { category: t.category, totalEgp: 0, count: 0 };
+      catTotals[t.category].totalEgp += t.egpValue;
+      catTotals[t.category].count += 1;
+    } else if (t.type === 'إيراد') {
+      totalIncomeEgp += t.egpValue;
+    } else if (t.type === 'ذهب واستثمار') {
+      totalGoldInvestEgp += t.egpValue;
+    }
+
+    if (t.type === 'مصروف' || t.type === 'إيراد') {
+      monthTotals[t.month] = monthTotals[t.month] || { month: t.month, expensesEgp: 0, incomeEgp: 0 };
+      if (t.type === 'مصروف') monthTotals[t.month].expensesEgp += t.egpValue;
+      if (t.type === 'إيراد') monthTotals[t.month].incomeEgp += t.egpValue;
+    }
+
+    curTotals[t.currency] = curTotals[t.currency] || { currency: t.currency, expenses: 0, income: 0 };
+    if (t.type === 'مصروف') curTotals[t.currency].expenses += t.amount;
+    if (t.type === 'إيراد') curTotals[t.currency].income += t.amount;
+  });
+
+  const categoryBreakdown = Object.values(catTotals)
+    .sort((a, b) => b.totalEgp - a.totalEgp)
+    .map((c) => ({
+      category: c.category,
+      totalEgp: Math.round(c.totalEgp * 100) / 100,
+      count: c.count,
+      percent: totalExpensesEgp > 0 ? Math.round((c.totalEgp / totalExpensesEgp) * 1000) / 10 : 0
+    }));
+
+  const monthlyTrend = Object.values(monthTotals)
+    .sort((a, b) => a.month.localeCompare(b.month))
+    .slice(-12);
+
   return {
     ok: true,
-    todayStr: getTodayCairoStr_(),
+    todayStr: snap.todayStr,
     hasGeminiKey: Boolean(getGeminiApiKey_()),
     categories: UNIFIED_CATEGORIES,
-    peopleList: Object.keys(peopleMap),
+    peopleList: snap.peopleList,
     currencies: Object.keys(CURRENCY_META),
+    sheetUrls: snap.sheetUrls,
     kpis: {
       totalExpensesEgp: Math.round(totalExpensesEgp * 100) / 100,
       totalIncomeEgp: Math.round(totalIncomeEgp * 100) / 100,
@@ -607,13 +687,14 @@ function getDashboardAndAppData(filters) {
     categoryBreakdown: categoryBreakdown,
     monthlyTrend: monthlyTrend,
     currencyTotals: Object.values(curTotals),
-    transactions: recentTransactions,
-    peopleSummary: peopleSummary,
-    peopleEntries: peopleEntries.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 150),
-    wallets: wallets,
-    totalPortfolioEgp: Math.round(totalPortfolioEgp * 100) / 100,
-    fxHistory: fxHistory.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 80),
-    learnedRules: loadLearnedRulesSafe_().slice(0, 100)
+    allTransactions: !hasFilter ? allTx : undefined,
+    transactions: filtered.slice(0, 200),
+    peopleSummary: snap.peopleSummary,
+    peopleEntries: snap.peopleEntries,
+    wallets: snap.wallets,
+    totalPortfolioEgp: snap.totalPortfolioEgp,
+    fxHistory: snap.fxHistory,
+    learnedRules: snap.learnedRules
   };
 }
 
@@ -628,7 +709,8 @@ function deleteTransactionById(txId) {
   for (let i = 0; i < ids.length; i++) {
     if (String(ids[i][0]).trim() === String(txId).trim()) {
       shTx.deleteRow(i + 2);
-      return { ok: true, deletedId: txId };
+      invalidateAppCache_();
+      return { ok: true, deletedId: txId, freshData: getDashboardAndAppData({}) };
     }
   }
   return { ok: false, error: 'ID غير موجود.' };
@@ -650,7 +732,8 @@ function settlePersonBalance(personName, note) {
       updated++;
     }
   }
-  return { ok: true, settledCount: updated, person: personName, note: note || '' };
+  invalidateAppCache_();
+  return { ok: true, settledCount: updated, person: personName, note: note || '', freshData: getDashboardAndAppData({}) };
 }
 
 /**
@@ -676,7 +759,8 @@ function backfillMissingRatesInSheet() {
       }
     }
   }
-  return { ok: true, updated: updated };
+  invalidateAppCache_();
+  return { ok: true, updated: updated, freshData: getDashboardAndAppData({ forceRefresh: true }) };
 }
 
 // =====================================================================
@@ -776,7 +860,8 @@ function addPersonToDirectory(personName, phone) {
   const shPplSum = ss.getSheetByName(SHEET_NAMES.PEOPLE_SUMMARY);
   ensurePersonInSummarySheet_(shPplSum, name);
   SpreadsheetApp.flush();
-  return { ok: true, person: name, phone: normalizeWhatsAppPhone_(phone) };
+  invalidateAppCache_();
+  return { ok: true, person: name, phone: normalizeWhatsAppPhone_(phone), freshData: getDashboardAndAppData({}) };
 }
 
 function savePersonPhone(personName, phone) {
@@ -787,6 +872,7 @@ function savePersonPhone(personName, phone) {
   const ss = getTargetSpreadsheet_();
   ensurePersonInDirectory_(ss, name, cleanPhone);
   SpreadsheetApp.flush();
+  invalidateAppCache_();
   return { ok: true, person: name, phone: cleanPhone };
 }
 
@@ -837,5 +923,6 @@ function deletePersonFromDirectory(personName, deleteHistory) {
   }
 
   SpreadsheetApp.flush();
-  return { ok: true, deletedPerson: name, deletedHistory: Boolean(deleteHistory) };
+  invalidateAppCache_();
+  return { ok: true, deletedPerson: name, deletedHistory: Boolean(deleteHistory), freshData: getDashboardAndAppData({}) };
 }

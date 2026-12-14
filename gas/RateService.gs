@@ -129,10 +129,22 @@ function getRateForDate(currency, dateStr) {
 }
 
 /**
- * جلب كافة الأسعار اللحظية اليوم دفعة واحدة لعرض المحافظ في الداشبورد
+ * جلب كافة الأسعار اللحظية اليوم دفعة واحدة لعرض المحافظ في الداشبورد (مع كاش لمدة 30 دقيقة للسرعة)
  */
-function getLivePortfolioRates() {
+function getLivePortfolioRates(forceRefresh) {
   const today = getTodayCairoStr_();
+  const cache = CacheService.getScriptCache();
+  const cacheKey = `LIVE_PORTFOLIO_RATES_${today}`;
+
+  if (!forceRefresh) {
+    const cached = cache.get(cacheKey);
+    if (cached) {
+      try {
+        return JSON.parse(cached);
+      } catch (e) {}
+    }
+  }
+
   const currencies = ['USD', 'SAR', 'EUR', 'GOLD_24K', 'GOLD_21K'];
   const out = { EGP: { rate: 1, source: 'ثابت', dateUsed: today } };
 
@@ -157,6 +169,10 @@ function getLivePortfolioRates() {
       out[cur] = getRateForDate(cur, today);
     }
   });
+
+  try {
+    cache.put(cacheKey, JSON.stringify(out), 1800);
+  } catch (e) {}
   return out;
 }
 

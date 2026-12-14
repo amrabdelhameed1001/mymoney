@@ -567,7 +567,7 @@
         <div class="brand">
           <span style="font-size:1.6rem;">💰</span>
           <div>
-            <div class="brand-title">حساباتي الذكية</div>
+            <div class="brand-title">حساباتي الذكية <span id="syncStatusBadge" style="font-size:0.72rem; font-weight:600; opacity:0.9; margin-right:6px;"></span></div>
             <div class="brand-sub" id="engineSubtitle">إدخال صوتي ذكي • متعدد العملات • يعمل من الموبايل واللابتوب</div>
           </div>
         </div>
@@ -640,7 +640,7 @@
         <div class="card">
           <div class="card-title">
             <span>🕒 آخر المعاملات المسجلة</span>
-            <button class="btn btn-sm btn-outline" onclick="refreshAllData(false)">🔄 تحديث</button>
+            <button class="btn btn-sm btn-outline" onclick="refreshAllData(false, true)">🔄 تحديث من الشيت</button>
           </div>
           <div class="table-wrap">
             <table>
@@ -889,6 +889,28 @@
 
       <!-- TAB 5: SETTINGS & LEARNED RULES -->
       <section id="tab-settings" class="tab-panel">
+        <div class="card">
+          <div class="card-title">📊 روابط ملفات Google Sheets المرتبطة</div>
+          <div class="grid-2">
+            <div class="inline-panel" style="margin-bottom:0;">
+              <div style="font-weight:700; color:var(--primary); margin-bottom:4px;">✅ الشيت الجديد المربوط بالمنصة (<span id="activeSheetNameSpan">حساباتي_المنصة_الذكية</span>)</div>
+              <div id="activeSheetUrlText" class="ltr" style="font-size:0.76rem; color:var(--muted); word-break:break-all; margin-bottom:8px;">...</div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <a id="activeSheetOpenLink" href="#" target="_blank" rel="noopener" class="btn btn-sm btn-primary" style="text-decoration:none;">↗️ فتح الشيت الجديد</a>
+                <button class="btn btn-sm btn-outline" onclick="copySheetUrl('active')">📋 نسخ الرابط</button>
+              </div>
+            </div>
+            <div class="inline-panel" style="margin-bottom:0;">
+              <div style="font-weight:700; color:#475569; margin-bottom:4px;">🗄️ الشيت القديم الأصلي (حساباتى — مرجع تاريخي)</div>
+              <div id="originalSheetUrlText" class="ltr" style="font-size:0.76rem; color:var(--muted); word-break:break-all; margin-bottom:8px;">...</div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <a id="originalSheetOpenLink" href="#" target="_blank" rel="noopener" class="btn btn-sm btn-outline" style="text-decoration:none;">↗️ فتح الشيت القديم</a>
+                <button class="btn btn-sm btn-outline" onclick="copySheetUrl('original')">📋 نسخ الرابط</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="grid-2">
           <div class="card">
             <div class="card-title">🤖 إعدادات الذكاء الاصطناعي (Gemini AI)</div>
@@ -916,7 +938,7 @@
             </div>
             <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:12px;">
               <button class="btn btn-accent" onclick="runBackfillRates()">🔄 تحديث الأسعار المفقودة</button>
-              <button class="btn btn-outline" onclick="refreshAllData(false)">♻️ إعادة تحميل الشيت</button>
+              <button class="btn btn-outline" onclick="refreshAllData(false, true)">♻️ مزامنة قسرية من الشيت</button>
               <button id="btnLogoutExt" class="btn btn-danger" style="display:none;" onclick="logoutExternalApp()">🚪 تسجيل الخروج</button>
             </div>
           </div>
@@ -964,6 +986,8 @@
     peopleList: [],
     currencies: [],
     hasGeminiKey: false,
+    allTransactions: [],
+    sheetUrls: null,
     drafts: [],
     data: null
   };
@@ -978,6 +1002,7 @@
 
   const LS_GAS_URL = 'mymoney_gas_url_v1';
   const LS_TOKEN = 'mymoney_web_token_v1';
+  const LS_SNAP_CACHE = 'mymoney_cached_snap_v2';
 
   const CURRENCY_LABELS = {
     EGP: 'جنيه (EGP)',
@@ -1127,7 +1152,69 @@
 
   function logoutExternalApp() {
     localStorage.removeItem(LS_TOKEN);
+    localStorage.removeItem(LS_SNAP_CACHE);
     showAuthGate('تم تسجيل الخروج من هذا الجهاز.');
+  }
+
+  function setSyncBadge(txt) {
+    const el = document.getElementById('syncStatusBadge');
+    if (el) el.textContent = txt || '';
+  }
+
+  function hydrateCachedSnapshotIfPresent() {
+    try {
+      const raw = localStorage.getItem(LS_SNAP_CACHE);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.ok) {
+        applyServerDataSnapshot(parsed, true, true);
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function applyServerDataSnapshot(res, initPeriod, fromCache) {
+    if (!res || !res.ok) return;
+    APP_STATE.data = res;
+    APP_STATE.todayStr = res.todayStr;
+    APP_STATE.categories = res.categories || [];
+    APP_STATE.peopleList = res.peopleList || [];
+    APP_STATE.currencies = res.currencies || ['EGP', 'USD', 'SAR', 'EUR', 'GOLD_24K', 'GOLD_21K'];
+    APP_STATE.hasGeminiKey = Boolean(res.hasGeminiKey);
+    if (Array.isArray(res.allTransactions)) {
+      APP_STATE.allTransactions = res.allTransactions;
+    } else if (Array.isArray(res.transactions) && APP_STATE.allTransactions.length === 0) {
+      APP_STATE.allTransactions = res.transactions;
+    }
+    if (res.sheetUrls) {
+      APP_STATE.sheetUrls = res.sheetUrls;
+      renderSheetUrls(res.sheetUrls);
+    }
+
+    document.getElementById('todayBadge').textContent = res.todayStr;
+    document.getElementById('geminiStatusBadge').textContent = res.hasGeminiKey ? 'مفعل ✅' : 'غير مفعل (المحرك المدمج نشط)';
+
+    populateFilterSelects(Boolean(initPeriod));
+    if (initPeriod) {
+      setQuickPeriod('all', true);
+    }
+    if (!fromCache) {
+      try {
+        localStorage.setItem(LS_SNAP_CACHE, JSON.stringify(res));
+      } catch (e) {}
+      setSyncBadge('');
+    }
+    // Re-apply active local filters if user already filtered dashboard
+    if (!initPeriod && APP_STATE.allTransactions.length > 0) {
+      applyDashboardFilters();
+      renderPeopleCards(res.peopleSummary || []);
+      renderPeopleLedgerTable();
+      renderWalletsView(res.wallets || [], res.totalPortfolioEgp || 0, res.fxHistory || []);
+      renderLearnedRules(res.learnedRules || []);
+    } else {
+      renderAllViews(res);
+    }
   }
 
   function showToast(msg, type) {
@@ -1145,31 +1232,28 @@
     document.querySelectorAll(`[onclick*="switchTab('${tabId}'"]`).forEach((b) => b.classList.add('active'));
   }
 
-  function refreshAllData(initPeriod) {
-    const filters = initPeriod ? getDefaultMonthFilters() : collectDashboardFilters();
-    callBackend('apiGetInitialData', [filters])
+  function refreshAllData(initPeriod, forceRefresh) {
+    if (initPeriod) {
+      const hadCache = hydrateCachedSnapshotIfPresent();
+      if (hadCache) setSyncBadge('(🔄 جاري التحديث...)');
+      else setSyncBadge('(⏳ جاري التحميل...)');
+    } else {
+      setSyncBadge('(🔄 جاري التحديث...)');
+    }
+
+    const reqFilters = forceRefresh ? { forceRefresh: true } : {};
+    callBackend('apiGetInitialData', [reqFilters])
       .then((res) => {
         if (!res || !res.ok) {
+          setSyncBadge('');
           showToast('تعذر تحميل البيانات من الشيت', 'error');
           return;
         }
-        APP_STATE.data = res;
-        APP_STATE.todayStr = res.todayStr;
-        APP_STATE.categories = res.categories || [];
-        APP_STATE.peopleList = res.peopleList || [];
-        APP_STATE.currencies = res.currencies || ['EGP', 'USD', 'SAR', 'EUR', 'GOLD_24K', 'GOLD_21K'];
-        APP_STATE.hasGeminiKey = Boolean(res.hasGeminiKey);
-
-        document.getElementById('todayBadge').textContent = res.todayStr;
-        document.getElementById('geminiStatusBadge').textContent = res.hasGeminiKey ? 'مفعل ✅' : 'غير مفعل (المحرك المدمج نشط)';
-
-        populateFilterSelects(Boolean(initPeriod));
-        if (initPeriod) {
-          setQuickPeriod('all', true);
-        }
-        renderAllViews(res);
+        applyServerDataSnapshot(res, initPeriod, false);
+        if (forceRefresh) showToast('✅ تم تحديث البيانات والأسعار من الشيت', 'success');
       })
       .catch((err) => {
+        setSyncBadge('');
         if (err.message !== 'UNAUTHORIZED' && err.message !== 'AUTH_REQUIRED') {
           showToast('خطأ في الاتصال: ' + err.message, 'error');
         }
@@ -1249,19 +1333,88 @@
 
   function debounceFilter() {
     clearTimeout(filterTimer);
-    filterTimer = setTimeout(applyDashboardFilters, 280);
+    filterTimer = setTimeout(applyDashboardFilters, 120);
   }
 
+  function normArabicSearch_(str) {
+    return String(str || '')
+      .replace(/[٠-٩]/g, (d) => '0123456789'['٠١٢٣٤٥٦٧٨٩'.indexOf(d)])
+      .replace(/[أإآ]/g, 'ا')
+      .replace(/ى/g, 'ي')
+      .toLowerCase();
+  }
+
+  /**
+   * فلترة فورية 100% محلياً في المتصفح (أقل من 2 مللي ثانية بدون أي انتظار سيرفر)
+   */
   function applyDashboardFilters() {
-    const filters = collectDashboardFilters();
-    callBackend('apiGetInitialData', [filters])
-      .then((res) => {
-        if (res && res.ok) {
-          APP_STATE.data = res;
-          renderAllViews(res);
-        }
-      })
-      .catch((err) => showToast('خطأ: ' + err.message, 'error'));
+    const source = APP_STATE.allTransactions && APP_STATE.allTransactions.length
+      ? APP_STATE.allTransactions
+      : (APP_STATE.data && APP_STATE.data.transactions) || [];
+
+    const f = collectDashboardFilters();
+    const searchQ = normArabicSearch_(f.search);
+
+    const filtered = source.filter((t) => {
+      if (f.startDate && t.date < f.startDate) return false;
+      if (f.endDate && t.date > f.endDate) return false;
+      if (f.type !== 'الكل' && t.type !== f.type) return false;
+      if (f.category !== 'الكل' && t.category !== f.category) return false;
+      if (f.currency !== 'الكل' && t.currency !== f.currency) return false;
+      if (f.person !== 'الكل' && t.person !== f.person) return false;
+      if (searchQ) {
+        const hay = normArabicSearch_(`${t.item} ${t.category} ${t.person} ${t.notes}`);
+        if (hay.indexOf(searchQ) < 0) return false;
+      }
+      return true;
+    });
+
+    let totalExpensesEgp = 0;
+    let totalIncomeEgp = 0;
+    let totalGoldInvestEgp = 0;
+    const catTotals = {};
+    const monthTotals = {};
+
+    filtered.forEach((t) => {
+      if (t.type === 'مصروف') {
+        totalExpensesEgp += t.egpValue;
+        catTotals[t.category] = catTotals[t.category] || { category: t.category, totalEgp: 0, count: 0 };
+        catTotals[t.category].totalEgp += t.egpValue;
+        catTotals[t.category].count += 1;
+      } else if (t.type === 'إيراد') {
+        totalIncomeEgp += t.egpValue;
+      } else if (t.type === 'ذهب واستثمار') {
+        totalGoldInvestEgp += t.egpValue;
+      }
+
+      if (t.type === 'مصروف' || t.type === 'إيراد') {
+        monthTotals[t.month] = monthTotals[t.month] || { month: t.month, expensesEgp: 0, incomeEgp: 0 };
+        if (t.type === 'مصروف') monthTotals[t.month].expensesEgp += t.egpValue;
+        if (t.type === 'إيراد') monthTotals[t.month].incomeEgp += t.egpValue;
+      }
+    });
+
+    const categoryBreakdown = Object.values(catTotals)
+      .sort((a, b) => b.totalEgp - a.totalEgp)
+      .map((c) => ({
+        category: c.category,
+        totalEgp: Math.round(c.totalEgp * 100) / 100,
+        count: c.count,
+        percent: totalExpensesEgp > 0 ? Math.round((c.totalEgp / totalExpensesEgp) * 1000) / 10 : 0
+      }));
+
+    const monthlyTrend = Object.values(monthTotals)
+      .sort((a, b) => a.month.localeCompare(b.month))
+      .slice(-12);
+
+    document.getElementById('kpiExp').textContent = fmtNum(Math.round(totalExpensesEgp * 100) / 100) + ' EGP';
+    document.getElementById('kpiInc').textContent = fmtNum(Math.round(totalIncomeEgp * 100) / 100) + ' EGP';
+    document.getElementById('kpiNet').textContent = fmtNum(Math.round((totalIncomeEgp - totalExpensesEgp) * 100) / 100) + ' EGP';
+    document.getElementById('kpiGold').textContent = `${fmtNum(Math.round(totalGoldInvestEgp * 100) / 100)} EGP (${filtered.length})`;
+
+    renderCategoryBars(categoryBreakdown);
+    renderMonthlyChart(monthlyTrend);
+    renderDashboardTable(filtered.slice(0, 200));
   }
 
   // ==============================================================
@@ -1721,7 +1874,8 @@
         }
         showToast('✅ ' + res.message, 'success');
         clearVoiceDrafts();
-        refreshAllData(false);
+        if (res.freshData) applyServerDataSnapshot(res.freshData, false, false);
+        else refreshAllData(false);
       })
       .catch((err) => {
         btn.disabled = false;
@@ -1848,7 +2002,8 @@
       .then((res) => {
         if (res && res.ok) {
           showToast('تم حذف المعاملة ' + txId, 'success');
-          refreshAllData(false);
+          if (res.freshData) applyServerDataSnapshot(res.freshData, false, false);
+          else refreshAllData(false);
         } else {
           showToast(res ? res.error : 'تعذر الحذف', 'error');
         }
@@ -1883,7 +2038,8 @@
         document.getElementById('newPersonPhone').value = '';
         toggleAddPersonPanel(false);
         showToast(`✅ تم إضافة "${name}" لقائمة الأشخاص`, 'success');
-        refreshAllData(false);
+        if (res.freshData) applyServerDataSnapshot(res.freshData, false, false);
+        else refreshAllData(false);
       })
       .catch((err) => showToast('خطأ: ' + err.message, 'error'));
   }
@@ -1908,7 +2064,8 @@
           if (document.getElementById('pplFilterSelect').value === personName) {
             document.getElementById('pplFilterSelect').value = 'الكل';
           }
-          refreshAllData(false);
+          if (res.freshData) applyServerDataSnapshot(res.freshData, false, false);
+          else refreshAllData(false);
         } else {
           showToast(res ? res.error : 'تعذر الحذف', 'error');
         }
@@ -2149,7 +2306,8 @@
       .then((res) => {
         if (res && res.ok) {
           showToast(`تمت تسوية ${res.settledCount} حركة مع ${person}`, 'success');
-          refreshAllData(false);
+          if (res.freshData) applyServerDataSnapshot(res.freshData, false, false);
+          else refreshAllData(false);
         }
       })
       .catch((err) => showToast('خطأ: ' + err.message, 'error'));
@@ -2236,12 +2394,39 @@
       .catch((err) => showToast('خطأ: ' + err.message, 'error'));
   }
 
+  function renderSheetUrls(urls) {
+    if (!urls) return;
+    const actName = document.getElementById('activeSheetNameSpan');
+    const actText = document.getElementById('activeSheetUrlText');
+    const actLink = document.getElementById('activeSheetOpenLink');
+    const origText = document.getElementById('originalSheetUrlText');
+    const origLink = document.getElementById('originalSheetOpenLink');
+    if (actName) actName.textContent = urls.activeName || 'حساباتي_المنصة_الذكية';
+    if (actText) actText.textContent = urls.activeUrl || '';
+    if (actLink) actLink.href = urls.activeUrl || '#';
+    if (origText) origText.textContent = urls.originalUrl || '';
+    if (origLink) origLink.href = urls.originalUrl || '#';
+  }
+
+  function copySheetUrl(which) {
+    const urls = APP_STATE.sheetUrls;
+    if (!urls) return;
+    const val = which === 'original' ? urls.originalUrl : urls.activeUrl;
+    if (!val) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(val).then(() => showToast('✅ تم نسخ رابط الشيت', 'success'));
+    } else {
+      prompt('انسخ الرابط:', val);
+    }
+  }
+
   function runBackfillRates() {
     showToast('جاري البحث عن الأسعار المفقودة...', '');
     callBackend('apiBackfillRates', [])
       .then((res) => {
         showToast(`تم تحديث ${res ? res.updated : 0} معاملة بنجاح!`, 'success');
-        refreshAllData(false);
+        if (res && res.freshData) applyServerDataSnapshot(res.freshData, false, false);
+        else refreshAllData(false, true);
       })
       .catch((err) => showToast('خطأ: ' + err.message, 'error'));
   }

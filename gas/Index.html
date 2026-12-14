@@ -44,7 +44,7 @@
         <div class="brand">
           <span style="font-size:1.6rem;">💰</span>
           <div>
-            <div class="brand-title">حساباتي الذكية</div>
+            <div class="brand-title">حساباتي الذكية <span id="syncStatusBadge" style="font-size:0.72rem; font-weight:600; opacity:0.9; margin-right:6px;"></span></div>
             <div class="brand-sub" id="engineSubtitle">إدخال صوتي ذكي • متعدد العملات • يعمل من الموبايل واللابتوب</div>
           </div>
         </div>
@@ -117,7 +117,7 @@
         <div class="card">
           <div class="card-title">
             <span>🕒 آخر المعاملات المسجلة</span>
-            <button class="btn btn-sm btn-outline" onclick="refreshAllData(false)">🔄 تحديث</button>
+            <button class="btn btn-sm btn-outline" onclick="refreshAllData(false, true)">🔄 تحديث من الشيت</button>
           </div>
           <div class="table-wrap">
             <table>
@@ -366,6 +366,28 @@
 
       <!-- TAB 5: SETTINGS & LEARNED RULES -->
       <section id="tab-settings" class="tab-panel">
+        <div class="card">
+          <div class="card-title">📊 روابط ملفات Google Sheets المرتبطة</div>
+          <div class="grid-2">
+            <div class="inline-panel" style="margin-bottom:0;">
+              <div style="font-weight:700; color:var(--primary); margin-bottom:4px;">✅ الشيت الجديد المربوط بالمنصة (<span id="activeSheetNameSpan">حساباتي_المنصة_الذكية</span>)</div>
+              <div id="activeSheetUrlText" class="ltr" style="font-size:0.76rem; color:var(--muted); word-break:break-all; margin-bottom:8px;">...</div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <a id="activeSheetOpenLink" href="#" target="_blank" rel="noopener" class="btn btn-sm btn-primary" style="text-decoration:none;">↗️ فتح الشيت الجديد</a>
+                <button class="btn btn-sm btn-outline" onclick="copySheetUrl('active')">📋 نسخ الرابط</button>
+              </div>
+            </div>
+            <div class="inline-panel" style="margin-bottom:0;">
+              <div style="font-weight:700; color:#475569; margin-bottom:4px;">🗄️ الشيت القديم الأصلي (حساباتى — مرجع تاريخي)</div>
+              <div id="originalSheetUrlText" class="ltr" style="font-size:0.76rem; color:var(--muted); word-break:break-all; margin-bottom:8px;">...</div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <a id="originalSheetOpenLink" href="#" target="_blank" rel="noopener" class="btn btn-sm btn-outline" style="text-decoration:none;">↗️ فتح الشيت القديم</a>
+                <button class="btn btn-sm btn-outline" onclick="copySheetUrl('original')">📋 نسخ الرابط</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="grid-2">
           <div class="card">
             <div class="card-title">🤖 إعدادات الذكاء الاصطناعي (Gemini AI)</div>
@@ -393,7 +415,7 @@
             </div>
             <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:12px;">
               <button class="btn btn-accent" onclick="runBackfillRates()">🔄 تحديث الأسعار المفقودة</button>
-              <button class="btn btn-outline" onclick="refreshAllData(false)">♻️ إعادة تحميل الشيت</button>
+              <button class="btn btn-outline" onclick="refreshAllData(false, true)">♻️ مزامنة قسرية من الشيت</button>
               <button id="btnLogoutExt" class="btn btn-danger" style="display:none;" onclick="logoutExternalApp()">🚪 تسجيل الخروج</button>
             </div>
           </div>

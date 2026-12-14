@@ -5,6 +5,7 @@
  */
 
 var DEFAULT_SPREADSHEET_ID = '1oemawdA7kp6zaHJoRC80U3yN6XioMWAfrqc8qT1rU4U';
+var ORIGINAL_SPREADSHEET_ID = '1dWYokjW3QVkTUiPeuS-3W_AQB8fKpgxxzWrfQsPLCpA';
 
 var SHEET_NAMES = {
   DASHBOARD: 'لوحة التحكم',
