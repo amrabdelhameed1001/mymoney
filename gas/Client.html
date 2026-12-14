@@ -371,6 +371,17 @@
       if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
         status.textContent = '⚠️ المتصفح أو إطار Google Apps Script منع الميكروفون. استخدم رابط GitHub Pages للميكروفون المباشر، أو اضغط داخل المربع واستخدم مايك الكيبورد.';
         showToast('إذن الميكروفون مرفوض — استخدم رابط GitHub Pages أو مايك الكيبورد', 'error');
+      } else if (ev.error === 'network') {
+        if (APP_STATE.hasGeminiKey) {
+          status.textContent = '🔄 المتصفح (مثل Brave) لا يدعم خدمة الصوت الفوري؛ تم التحويل للتسجيل الصوتي المباشر عبر Gemini...';
+          showToast('تم التحويل للتسجيل عبر Gemini تلقائياً', '');
+          setTimeout(() => {
+            if (!isBlobRecording) toggleAudioBlobRecording();
+          }, 150);
+        } else {
+          status.textContent = '⚠️ هذا المتصفح (مثل Brave) يعطّل خدمة الصوت الفوري (network). افتح الموقع على Chrome أو Edge، أو أضف Gemini API Key في الإعدادات لتشغيل زر 🔴 تسجيل صوتي، أو اضغط Win+H.';
+          showToast('متصفح Brave يعطل Web Speech — استخدم Chrome/Edge أو أضف Gemini Key', 'error');
+        }
       } else {
         status.textContent = '⚠️ تعذر التقاط الصوت (' + ev.error + ') — يمكنك استخدام مايك الكيبورد أو الكتابة.';
       }
