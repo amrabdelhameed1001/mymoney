@@ -107,25 +107,29 @@ sequenceDiagram
 | العنصر | المعرف / الرابط |
 | :--- | :--- |
 | **جوجل شيت الجديد (`حساباتي_المنصة_الذكية`)** | `https://docs.google.com/spreadsheets/d/1oemawdA7kp6zaHJoRC80U3yN6XioMWAfrqc8qT1rU4U/edit` |
+| **رابط تطبيق GitHub Pages (يدعم الميكروفون المباشر 🎙️ بضغطة واحدة)** | `https://amrabdelhameed1001.github.io/mymoney/` |
+| **مستودع GitHub** | `https://github.com/amrabdelhameed1001/mymoney` |
 | **مشروع Google Apps Script** | `https://script.google.com/d/1QtFGtCtm5An_5feqUQTYTw1yPdMPr_QcQFSUoeh-hTlPPUlNJhe4ALv4/edit` |
-| **رابط التطبيق المباشر (Web App URL - الإصدار `@1`)** | `https://script.google.com/macros/s/AKfycbxQ6BA9GQ5wIHFQSFKdaFsNO_Z2KYSlt53CWpeAhwMTzs7Di6qPg6yMoZ9clzbwq-AO5Q/exec` |
+| **نقطة اتصال API / Web App (GAS `@5`)** | `https://script.google.com/macros/s/AKfycbxQ6BA9GQ5wIHFQSFKdaFsNO_Z2KYSlt53CWpeAhwMTzs7Di6qPg6yMoZ9clzbwq-AO5Q/exec` |
 | **معرف النشر (`Deployment ID`)** | `AKfycbxQ6BA9GQ5wIHFQSFKdaFsNO_Z2KYSlt53CWpeAhwMTzs7Di6qPg6yMoZ9clzbwq-AO5Q` |
 
 ### خطوات الاستخدام من الموبايل واللابتوب:
-1. افتح رابط الـ **Web App URL** أعلاه على **اللابتوب** أو **الموبايل** (بحسابك الشخصي `amrabdelhameed1001@gmail.com`).
-2. **في أول مرة فقط:** إذا ظهرت لك شاشة تفويض صلاحيات جوجل (`Authorization required` ← `Review Permissions` ← `Advanced` ← `Go to حساباتي الذكية`)، وافق عليها مرة واحدة فقط لمنح السكربت إذن القراءة والكتابة في الشيت والبحث في الإنترنت.
-3. على الموبايل (Android Chrome أو iPhone Safari)، اختر **إضافة إلى الشاشة الرئيسية (Add to Home Screen)** ليفتح كأنه تطبيق مستقل.
-4. لتحديث الكود مستقبلاً من مجلد `gas/`:
+1. من داخل Google Sheet اختر قائمة **`💰 حساباتي الذكية`** ← **`🔑 تعيين رمز الدخول لتطبيق GitHub Pages`** وحدد رمزاً سرياً خاصاً بك.
+2. افتح رابط **GitHub Pages** (`https://amrabdelhameed1001.github.io/mymoney/`) على **اللابتوب** أو **الموبايل** وأدخل الرمز السري مرة واحدة فقط (سيعمل الميكروفون المباشر `🎙️` بضغطة واحدة بدون قيود `iframe`!).
+3. من تبويب **👥 حسابات الأشخاص**: يمكنك إضافة أو حذف الأشخاص، حفظ رقم الواتساب لكل شخص لمرة واحدة في الشيت السحابي (`دليل الأشخاص`)، وإرسال كشف حساب فوري عبر الواتساب.
+4. على الموبايل (Android Chrome أو iPhone Safari)، اختر **إضافة إلى الشاشة الرئيسية (Add to Home Screen)** ليفتح كأنه تطبيق مستقل.
+5. لتحديث الواجهة على GitHub Pages مستقبلاً بعد تعديل `gas/`:
    <div dir="ltr" align="left">
 
    ```powershell
+   python d:\AMR\mymoney\scripts\build_github_pages.py
    cd d:\AMR\mymoney\gas
    npx @google/clasp push -f
    npx @google/clasp deploy -i AKfycbxQ6BA9GQ5wIHFQSFKdaFsNO_Z2KYSlt53CWpeAhwMTzs7Di6qPg6yMoZ9clzbwq-AO5Q -d "Updated release"
    ```
 
    </div>
-5. **(اختياري لتجربة ذكاء اصطناعي فائقة على كل الأجهزة):** ادخل على تبويب **⚙️ الإعدادات** داخل المنصة وضع مفتاح **Gemini API Key** (مجاني من Google AI Studio) واضغط حفظ؛ سيُحفظ في سحابة جوجل ويعمل فوراً من موبايلك ولابتوبك.
+6. **(اختياري لتجربة ذكاء اصطناعي فائقة على كل الأجهزة):** ادخل على تبويب **⚙️ الإعدادات** داخل المنصة وضع مفتاح **Gemini API Key** (مجاني من Google AI Studio) واضغط حفظ؛ سيُحفظ في سحابة جوجل ويعمل فوراً من موبايلك ولابتوبك.
 
 ---
 
