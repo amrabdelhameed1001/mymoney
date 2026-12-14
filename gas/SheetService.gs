@@ -395,6 +395,7 @@ function invalidateAppCache_() {
 function getRawAppSnapshot_(forceRefresh) {
   const ss = getTargetSpreadsheet_();
   ensureAhmedLedgerMigrated_(ss);
+  ensureForeignArchiveRebuiltV2_(ss);
   const liveRates = getLivePortfolioRates(Boolean(forceRefresh));
 
   // 1) Read Transactions
@@ -572,6 +573,14 @@ function getRawAppSnapshot_(forceRefresh) {
   const activeSheetUrl = ss.getUrl() || `https://docs.google.com/spreadsheets/d/${ss.getId()}/edit`;
   const origId = typeof ORIGINAL_SPREADSHEET_ID !== 'undefined' ? ORIGINAL_SPREADSHEET_ID : '1dWYokjW3QVkTUiPeuS-3W_AQB8fKpgxxzWrfQsPLCpA';
   const originalSheetUrl = `https://docs.google.com/spreadsheets/d/${origId}/edit`;
+  const foreignArchive = readForeignArchiveData_(ss);
+
+  const sortedFxHistory = fxHistory.slice().sort((a, b) => {
+    const aAct = String(a.cycle || '').indexOf('نشط') === 0 ? 0 : 1;
+    const bAct = String(b.cycle || '').indexOf('نشط') === 0 ? 0 : 1;
+    if (aAct !== bAct) return aAct - bAct;
+    return b.date.localeCompare(a.date);
+  }).slice(0, 80);
 
   const snap = {
     todayStr: getTodayCairoStr_(),
@@ -581,7 +590,8 @@ function getRawAppSnapshot_(forceRefresh) {
     peopleEntries: peopleEntries.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 150),
     wallets: wallets,
     totalPortfolioEgp: Math.round(totalPortfolioEgp * 100) / 100,
-    fxHistory: fxHistory.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 80),
+    fxHistory: sortedFxHistory,
+    foreignArchive: foreignArchive,
     learnedRules: loadLearnedRulesSafe_().slice(0, 100),
     sheetUrls: {
       activeName: ss.getName() || 'حساباتي_المنصة_الذكية',
@@ -695,6 +705,7 @@ function getDashboardAndAppData(filters) {
     wallets: snap.wallets,
     totalPortfolioEgp: snap.totalPortfolioEgp,
     fxHistory: snap.fxHistory,
+    foreignArchive: snap.foreignArchive,
     learnedRules: snap.learnedRules
   };
 }
@@ -1061,4 +1072,340 @@ function deletePersonFromDirectory(personName, deleteHistory) {
   SpreadsheetApp.flush();
   invalidateAppCache_();
   return { ok: true, deletedPerson: name, deletedHistory: Boolean(deleteHistory), freshData: getDashboardAndAppData({}) };
+}
+
+// =====================================================================
+// أرشيف الأجنبي التاريخي + مزامنة الرصيد الأجنبي من آخر صف تلقائياً
+// =====================================================================
+
+function toAsciiDigitsLocal_(str) {
+  return String(str || '').replace(/[٠-٩]/g, (d) => '0123456789'['٠١٢٣٤٥٦٧٨٩'.indexOf(d)]);
+}
+
+function estimateVisualLinesForSheet_(txt, charsPerLine) {
+  const parts = String(txt || '').split(/\r?\n/);
+  let total = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const lineLen = parts[i].trim().length;
+    total += Math.max(1, Math.ceil(lineLen / Math.max(10, charsPerLine)));
+  }
+  return Math.max(1, total);
+}
+
+function parseForeignArchiveRow_(rawRow) {
+  const dt = normalizeDateStr_(rawRow[0]);
+  const rawAmount = rawRow[1] === null || rawRow[1] === undefined ? '' : rawRow[1];
+  const category = String(rawRow[2] || '').trim();
+  const workText = String(rawRow[3] || '').trim();
+  const handText = String(rawRow[4] || '').trim();
+
+  let workPendingSar = null;
+  const workAscii = toAsciiDigitsLocal_(workText);
+  const mWork = workAscii.match(/باقي[^0-9]*([\d,]+(?:\.\d+)?)/);
+  if (mWork) {
+    const val = Number(mWork[1].replace(/,/g, ''));
+    if (!isNaN(val)) workPendingSar = val;
+  }
+
+  let usd = null;
+  let sar = null;
+  let gold24k = null;
+  const handLines = handText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  for (let i = 0; i < handLines.length; i++) {
+    const lineAscii = toAsciiDigitsLocal_(handLines[i]);
+    let m = lineAscii.match(/^([\d,]+(?:\.\d+)?)\s*(?:دولار|usd(?=\s|$|[\(\)،,]))/i);
+    if (m && usd === null) {
+      usd = Number(m[1].replace(/,/g, ''));
+      continue;
+    }
+    m = lineAscii.match(/^([\d,]+(?:\.\d+)?)\s*(?:ريال|sar(?=\s|$|[\(\)،,]))/i);
+    if (m && sar === null) {
+      sar = Number(m[1].replace(/,/g, ''));
+      continue;
+    }
+    m = lineAscii.match(/^([\d,]+(?:\.\d+)?)\s*(?:جرام(?:\s*(?:ذهب|دهب|سبايك\s*(?:ذهب|دهب))?)?|دهب|ذهب|g(?=\s|$|[\(\)،,]))/i);
+    if (m && gold24k === null) {
+      gold24k = Number(m[1].replace(/,/g, ''));
+    }
+  }
+
+  return {
+    date: dt,
+    rawAmount: typeof rawAmount === 'number' ? rawAmount : String(rawAmount).trim(),
+    category: category,
+    workText: workText,
+    handText: handText,
+    workPendingSar: workPendingSar,
+    workLines: workText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+    handLines: handLines,
+    parsedBalances: {
+      usd: usd,
+      sar: sar,
+      gold24k: gold24k
+    }
+  };
+}
+
+function readForeignArchiveData_(ss) {
+  const shArch = ss.getSheetByName(SHEET_NAMES.ARCHIVE_FOREIGN);
+  if (!shArch || shArch.getLastRow() < 2) {
+    return { lastRow: null, rows: [] };
+  }
+  const vals = shArch.getRange(2, 1, shArch.getLastRow() - 1, 5).getValues();
+  const rows = [];
+  for (let i = 0; i < vals.length; i++) {
+    const r = vals[i];
+    if (!r[0] && !r[1] && !r[2] && !r[3] && !r[4]) continue;
+    rows.push(parseForeignArchiveRow_(r));
+  }
+  return {
+    lastRow: rows.length ? rows[rows.length - 1] : null,
+    rows: rows
+  };
+}
+
+function formatForeignArchiveSheet_(shArch, rows) {
+  if (!shArch) return;
+  shArch.clear();
+  shArch.setRightToLeft(true);
+  shArch.setFrozenRows(1);
+
+  const headers = [[
+    'التاريخ',
+    'المبلغ المستلم / المصروف',
+    'التصنيف / المصدر',
+    'باقي الشغل (مستحقات مؤشرات المتبقية)',
+    'الرصيد الأجنبي والذهب الفعلي (وما صُرف منها)'
+  ]];
+  shArch.getRange(1, 1, 1, 5).setValues(headers)
+    .setFontWeight('bold')
+    .setFontSize(11)
+    .setBackground('#1e3a5f')
+    .setFontColor('#ffffff')
+    .setHorizontalAlignment('center')
+    .setVerticalAlignment('middle')
+    .setWrap(true);
+  shArch.setRowHeight(1, 38);
+
+  if (rows && rows.length > 0) {
+    const dataMatrix = rows.map((r) => [r[0], r[1], r[2], r[3], r[4]]);
+    const dataRange = shArch.getRange(2, 1, dataMatrix.length, 5);
+    dataRange.setValues(dataMatrix)
+      .setFontSize(10)
+      .setVerticalAlignment('top')
+      .setWrap(true)
+      .setBorder(true, true, true, true, true, true, '#cbd5e1', SpreadsheetApp.BorderStyle.SOLID);
+
+    shArch.getRange(2, 1, dataMatrix.length, 1).setNumberFormat('yyyy-mm-dd').setHorizontalAlignment('center');
+    shArch.getRange(2, 2, dataMatrix.length, 1).setNumberFormat('#,##0.##').setHorizontalAlignment('center');
+    shArch.getRange(2, 3, dataMatrix.length, 3).setHorizontalAlignment('right');
+
+    const bgs = dataMatrix.map((_, idx) => {
+      const isLast = idx === dataMatrix.length - 1;
+      const bg = isLast ? '#ecfdf5' : (idx % 2 === 1 ? '#f8fafc' : '#ffffff');
+      return [bg, bg, bg, bg, bg];
+    });
+    dataRange.setBackgrounds(bgs);
+
+    const lastExcelRow = dataMatrix.length + 1;
+    shArch.getRange(lastExcelRow, 1, 1, 5)
+      .setFontWeight('bold')
+      .setFontColor('#065f46')
+      .setBorder(true, true, true, true, true, true, '#10b981', SpreadsheetApp.BorderStyle.SOLID_MEDIUM);
+
+    for (let i = 0; i < dataMatrix.length; i++) {
+      const row = dataMatrix[i];
+      const maxLines = Math.max(
+        estimateVisualLinesForSheet_(row[2], 20),
+        estimateVisualLinesForSheet_(row[3], 44),
+        estimateVisualLinesForSheet_(row[4], 54)
+      );
+      shArch.setRowHeight(i + 2, Math.min(360, Math.max(28, maxLines * 20 + 14)));
+    }
+  }
+
+  shArch.setColumnWidth(1, 115);
+  shArch.setColumnWidth(2, 145);
+  shArch.setColumnWidth(3, 195);
+  shArch.setColumnWidth(4, 410);
+  shArch.setColumnWidth(5, 520);
+}
+
+function syncOpeningBalancesFromArchiveLastRow_(ss, resetLegacyCutoffDate, skipRateLookup) {
+  const archive = readForeignArchiveData_(ss);
+  const last = archive.lastRow;
+  if (!last || !last.parsedBalances) return null;
+
+  const shFx = ss.getSheetByName(SHEET_NAMES.WALLETS);
+  if (!shFx) return null;
+
+  const pb = last.parsedBalances;
+  const targets = [
+    { cur: 'USD', val: pb.usd, label: 'رصيد الدولار الموثق من آخر صف بأرشيف الأجنبي', fallbackRate: 50.88 },
+    { cur: 'SAR', val: pb.sar, label: 'رصيد الريال الموثق من آخر صف بأرشيف الأجنبي', fallbackRate: 13.57 },
+    { cur: 'GOLD_24K', val: pb.gold24k, label: 'رصيد الذهب عيار 24 الموثق من آخر صف بأرشيف الأجنبي', fallbackRate: 7537.55 }
+  ].filter((t) => t.val !== null && !isNaN(t.val));
+
+  const foundRowIdx = {};
+  const existing = shFx.getLastRow() >= 2 ? shFx.getRange(2, 1, shFx.getLastRow() - 1, 12).getValues() : [];
+
+  for (let i = 0; i < existing.length; i++) {
+    const r = existing[i];
+    const cur = String(r[3] || '').trim();
+    const op = String(r[2] || '').trim();
+    const cycle = String(r[10] || '').trim();
+    const dt = normalizeDateStr_(r[1]);
+
+    if (op.indexOf('رصيد افتتاحي') === 0 && (cur === 'USD' || cur === 'SAR' || cur === 'GOLD_24K')) {
+      if (foundRowIdx[cur] === undefined || cycle.indexOf('نشط') === 0) {
+        foundRowIdx[cur] = i + 2;
+        continue;
+      }
+    }
+
+    if (resetLegacyCutoffDate && cycle.indexOf('نشط') === 0 && dt <= resetLegacyCutoffDate) {
+      shFx.getRange(i + 2, 11).setValue('أرشيف (شمله جرد آخر صف)');
+    }
+  }
+
+  let nextFxNum = getNextIdNumber_(shFx, 'FX');
+  targets.forEach((t) => {
+    const matchedLine = (last.handLines || []).find((ln) => {
+      const a = toAsciiDigitsLocal_(ln);
+      if (t.cur === 'USD') return /دولار|usd/i.test(a);
+      if (t.cur === 'SAR') return /ريال|sar/i.test(a);
+      return /دهب|ذهب|g\b/i.test(a);
+    }) || t.label;
+
+    if (foundRowIdx[t.cur]) {
+      const rowNum = foundRowIdx[t.cur];
+      const curRate = Number(existing[rowNum - 2][5]) || 0;
+      const curSrc = String(existing[rowNum - 2][7] || '').trim();
+      let rate = curRate;
+      let rateSrc = curSrc;
+      if (!rate || rate <= 0) {
+        if (skipRateLookup) {
+          rate = t.fallbackRate;
+          rateSrc = 'تقديري (تحديث تلقائي)';
+        } else {
+          const fetched = getRateForDate(t.cur, last.date);
+          rate = fetched.rate;
+          rateSrc = fetched.source;
+        }
+      }
+      shFx.getRange(rowNum, 2, 1, 11).setValues([[
+        last.date,
+        'رصيد افتتاحي موثق (آخر صف بأرشيف الأجنبي)',
+        t.cur,
+        t.val,
+        rate,
+        `=IF(E${rowNum}="","",ROUND(E${rowNum}*F${rowNum},2))`,
+        rateSrc,
+        '',
+        '',
+        'نشط (بعد 2026-08-23)',
+        matchedLine
+      ]]);
+      shFx.getRange(rowNum, 2).setNumberFormat('yyyy-mm-dd');
+      shFx.getRange(rowNum, 5).setNumberFormat('#,##0.##');
+      shFx.getRange(rowNum, 7).setNumberFormat('#,##0.00');
+    } else {
+      const rowNum = shFx.getLastRow() + 1;
+      const fxId = padId_('FX', nextFxNum++);
+      let rate = t.fallbackRate;
+      let rateSrc = 'تقديري';
+      if (!skipRateLookup) {
+        const fetched = getRateForDate(t.cur, last.date);
+        rate = fetched.rate;
+        rateSrc = fetched.source;
+      }
+      shFx.getRange(rowNum, 1, 1, 12).setValues([[
+        fxId,
+        last.date,
+        'رصيد افتتاحي موثق (آخر صف بأرشيف الأجنبي)',
+        t.cur,
+        t.val,
+        rate,
+        `=IF(E${rowNum}="","",ROUND(E${rowNum}*F${rowNum},2))`,
+        rateSrc,
+        '',
+        '',
+        'نشط (بعد 2026-08-23)',
+        matchedLine
+      ]]);
+      shFx.getRange(rowNum, 2).setNumberFormat('yyyy-mm-dd');
+      shFx.getRange(rowNum, 5).setNumberFormat('#,##0.##');
+      shFx.getRange(rowNum, 7).setNumberFormat('#,##0.00');
+    }
+  });
+
+  return last;
+}
+
+function ensureForeignArchiveRebuiltV2_(ss) {
+  if (typeof CANONICAL_FOREIGN_ARCHIVE_ROWS_ === 'undefined') return;
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty('FOREIGN_ARCHIVE_REBUILD_V2') === '1') return;
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return;
+  try {
+    if (props.getProperty('FOREIGN_ARCHIVE_REBUILD_V2') === '1') return;
+    let shArch = ss.getSheetByName(SHEET_NAMES.ARCHIVE_FOREIGN);
+    if (!shArch) {
+      shArch = ss.insertSheet(SHEET_NAMES.ARCHIVE_FOREIGN);
+    }
+
+    // Preserve any user-added rows dated after 2026-08-23 if present
+    const extraUserRows = [];
+    if (shArch.getLastRow() >= 2) {
+      const existingRows = shArch.getRange(2, 1, shArch.getLastRow() - 1, 5).getValues();
+      for (let i = 0; i < existingRows.length; i++) {
+        const er = existingRows[i];
+        const dt = normalizeDateStr_(er[0]);
+        if (i >= CANONICAL_FOREIGN_ARCHIVE_ROWS_.length && dt > '2026-08-23' && (er[1] || er[2] || er[3] || er[4])) {
+          extraUserRows.push([dt, er[1], String(er[2] || '').trim(), String(er[3] || '').trim(), String(er[4] || '').trim()]);
+        }
+      }
+    }
+
+    const finalRows = CANONICAL_FOREIGN_ARCHIVE_ROWS_.concat(extraUserRows);
+    formatForeignArchiveSheet_(shArch, finalRows);
+    syncOpeningBalancesFromArchiveLastRow_(ss, '2026-11-26', false);
+    SpreadsheetApp.flush();
+    invalidateAppCache_();
+    props.setProperty('FOREIGN_ARCHIVE_REBUILD_V2', '1');
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function syncForeignArchiveAndWalletsManually() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const ss = getTargetSpreadsheet_();
+    const shArch = ss.getSheetByName(SHEET_NAMES.ARCHIVE_FOREIGN);
+    if (shArch && shArch.getLastRow() >= 2) {
+      const vals = shArch.getRange(2, 1, shArch.getLastRow() - 1, 5).getValues();
+      const cleaned = [];
+      for (let i = 0; i < vals.length; i++) {
+        const r = vals[i];
+        if (!r[0] && !r[1] && !r[2] && !r[3] && !r[4]) continue;
+        cleaned.push([normalizeDateStr_(r[0]), r[1], String(r[2] || '').trim(), String(r[3] || '').trim(), String(r[4] || '').trim()]);
+      }
+      if (cleaned.length > 0) formatForeignArchiveSheet_(shArch, cleaned);
+    }
+    const last = syncOpeningBalancesFromArchiveLastRow_(ss, '2026-11-26', false);
+    SpreadsheetApp.flush();
+    invalidateAppCache_();
+    return {
+      ok: true,
+      lastRowDate: last ? last.date : '',
+      message: 'تم إعادة تنسيق أرشيف الأجنبي ومزامنة الرصيد الافتتاحي من آخر صف بنجاح.',
+      freshData: getDashboardAndAppData({})
+    };
+  } finally {
+    lock.releaseLock();
+  }
 }

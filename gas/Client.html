@@ -232,7 +232,7 @@
       applyDashboardFilters();
       renderPeopleCards(res.peopleSummary || []);
       renderPeopleLedgerTable();
-      renderWalletsView(res.wallets || [], res.totalPortfolioEgp || 0, res.fxHistory || []);
+      renderWalletsView(res.wallets || [], res.totalPortfolioEgp || 0, res.fxHistory || [], res.foreignArchive || null);
       renderLearnedRules(res.learnedRules || []);
     } else {
       renderAllViews(res);
@@ -1027,7 +1027,7 @@
     renderDashboardTable(res.transactions || []);
     renderPeopleCards(res.peopleSummary || []);
     renderPeopleLedgerTable();
-    renderWalletsView(res.wallets || [], res.totalPortfolioEgp || 0, res.fxHistory || []);
+    renderWalletsView(res.wallets || [], res.totalPortfolioEgp || 0, res.fxHistory || [], res.foreignArchive || null);
     renderLearnedRules(res.learnedRules || []);
   }
 
@@ -1448,7 +1448,9 @@
   // ==============================================================
   // WALLETS & SETTINGS VIEWS
   // ==============================================================
-  function renderWalletsView(wallets, totalEgp, fxHistory) {
+  let archiveNewestFirst = true;
+
+  function renderWalletsView(wallets, totalEgp, fxHistory, foreignArchive) {
     document.getElementById('totalPortfolioVal').textContent = fmtNum(totalEgp) + ' EGP';
     document.getElementById('walletsGrid').innerHTML = wallets.map((w) => `
       <div class="kpi kpi-gold">
@@ -1459,18 +1461,89 @@
       </div>
     `).join('');
 
-    document.getElementById('fxHistoryBody').innerHTML = fxHistory.map((fx) => `
-      <tr>
-        <td class="ltr">${esc(fx.date)}</td>
-        <td>${esc(fx.op)}</td>
-        <td class="ltr">${esc(fx.currency)}</td>
-        <td class="ltr"><strong>${fmtNum(fx.amount)}</strong></td>
-        <td class="ltr">${fx.rate}</td>
-        <td class="ltr">${fmtNum(fx.egpValue)}</td>
-        <td>${esc(fx.rateSource)}</td>
-        <td>${esc(fx.notes)}</td>
-      </tr>
-    `).join('');
+    document.getElementById('fxHistoryBody').innerHTML = fxHistory.map((fx) => {
+      const isAct = String(fx.cycle || '').indexOf('نشط') === 0;
+      return `
+        <tr style="${isAct ? '' : 'opacity:0.72;'}">
+          <td class="ltr">${esc(fx.date)}</td>
+          <td>${esc(fx.op)}</td>
+          <td class="ltr">${esc(fx.currency)}</td>
+          <td class="ltr"><strong>${fmtNum(fx.amount)}</strong></td>
+          <td class="ltr">${fx.rate}</td>
+          <td class="ltr">${fmtNum(fx.egpValue)}</td>
+          <td><span class="badge ${isAct ? 'badge-inc' : 'badge-ok'}">${isAct ? 'نشط' : 'أرشيف'}</span></td>
+          <td style="white-space:pre-line;">${esc(fx.notes)}</td>
+        </tr>
+      `;
+    }).join('');
+
+    renderForeignArchiveSection(foreignArchive);
+  }
+
+  function renderForeignArchiveSection(archive) {
+    const card = document.getElementById('archiveLastRowCard');
+    const tbody = document.getElementById('foreignArchiveBody');
+    if (!archive || !archive.rows || archive.rows.length === 0) {
+      if (card) card.style.display = 'none';
+      if (tbody) tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;">لا توجد بيانات في أرشيف الأجنبي</td></tr>';
+      return;
+    }
+
+    const last = archive.lastRow;
+    if (card && last) {
+      card.style.display = 'block';
+      document.getElementById('archiveLastDateSpan').textContent = last.date || '';
+      document.getElementById('archiveLastAmountSpan').textContent = last.rawAmount !== '' ? String(last.rawAmount) : '';
+      const wpSar = last.workPendingSar;
+      document.getElementById('workPendingBadge').textContent = wpSar !== null && !isNaN(wpSar) ? `باقي ${fmtNum(wpSar)} SAR` : 'مستحقات الشغل';
+      document.getElementById('workPendingLinesBox').textContent = last.workText || '-';
+
+      const pb = last.parsedBalances || {};
+      const chips = [];
+      if (pb.usd !== null && pb.usd !== undefined) chips.push(`${fmtNum(pb.usd)} USD`);
+      if (pb.sar !== null && pb.sar !== undefined) chips.push(`${fmtNum(pb.sar)} SAR`);
+      if (pb.gold24k !== null && pb.gold24k !== undefined) chips.push(`${fmtNum(pb.gold24k)}g ذهب`);
+      document.getElementById('handSnapshotBadge').textContent = chips.join(' • ') || 'الجرد الفعلي';
+      document.getElementById('handSnapshotLinesBox').textContent = last.handText || '-';
+    }
+
+    const list = archiveNewestFirst ? archive.rows.slice().reverse() : archive.rows.slice();
+    tbody.innerHTML = list.map((r, idx) => {
+      const isLast = (archiveNewestFirst && idx === 0) || (!archiveNewestFirst && idx === list.length - 1);
+      return `
+        <tr style="${isLast ? 'background:#ecfdf5; font-weight:600;' : ''} vertical-align:top;">
+          <td class="ltr" style="vertical-align:top;">${esc(r.date)}</td>
+          <td class="ltr" style="vertical-align:top;"><strong>${esc(String(r.rawAmount || '-'))}</strong></td>
+          <td style="white-space:pre-line; line-height:1.65; vertical-align:top;">${esc(r.category || '-')}</td>
+          <td style="white-space:pre-line; line-height:1.7; vertical-align:top;">${esc(r.workText || '-')}</td>
+          <td style="white-space:pre-line; line-height:1.7; vertical-align:top;">${esc(r.handText || '-')}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function toggleArchiveOrder() {
+    archiveNewestFirst = !archiveNewestFirst;
+    const btn = document.getElementById('btnToggleArchiveOrder');
+    if (btn) btn.textContent = archiveNewestFirst ? '⬇️ الأحدث أولاً' : '⬆️ الأقدم أولاً (ترتيب الشيت)';
+    if (APP_STATE.data && APP_STATE.data.foreignArchive) {
+      renderForeignArchiveSection(APP_STATE.data.foreignArchive);
+    }
+  }
+
+  function syncArchiveToWallets() {
+    showToast('جاري مزامنة وتنسيق أرشيف الأجنبي وتحديث المحافظ...', '');
+    callBackend('apiSyncWalletsFromArchive', [])
+      .then((res) => {
+        if (res && res.ok) {
+          showToast('✅ ' + (res.message || 'تمت المزامنة بنجاح'), 'success');
+          if (res.freshData) applyServerDataSnapshot(res.freshData, false, false);
+          else refreshAllData(false, true);
+        } else {
+          showToast((res && res.error) || 'تعذر تنفيذ المزامنة', 'error');
+        }
+      })
+      .catch((err) => showToast('خطأ: ' + err.message, 'error'));
   }
 
   function renderLearnedRules(rules) {

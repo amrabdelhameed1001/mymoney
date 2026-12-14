@@ -54,6 +54,7 @@ function doPost(e) {
       apiSettlePerson: () => apiSettlePerson(args[0], args[1]),
       apiSetGeminiKey: () => apiSetGeminiKey(args[0]),
       apiBackfillRates: () => apiBackfillRates(),
+      apiSyncWalletsFromArchive: () => apiSyncWalletsFromArchive(),
       apiAddPerson: () => apiAddPerson(args[0], args[1]),
       apiDeletePerson: () => apiDeletePerson(args[0], args[1]),
       apiSavePersonPhone: () => apiSavePersonPhone(args[0], args[1]),
@@ -87,6 +88,7 @@ function onOpen() {
     .addSeparator()
     .addItem('🔑 تعيين رمز الدخول لتطبيق GitHub Pages', 'menuSetWebToken')
     .addItem('🔄 تحديث أسعار الصرف المفقودة', 'menuBackfillRates')
+    .addItem('💱 إعادة تنسيق أرشيف الأجنبي ومزامنة المحافظ', 'menuSyncForeignArchive')
     .addToUi();
 }
 
@@ -106,8 +108,16 @@ function openMainAppSidebar() {
   SpreadsheetApp.getUi().showSidebar(html);
 }
 
-function onEdit() {
+function onEdit(e) {
   invalidateAppCache_();
+  try {
+    if (e && e.range && e.range.getSheet().getName() === SHEET_NAMES.ARCHIVE_FOREIGN) {
+      const sh = e.range.getSheet();
+      if (e.range.getLastRow() >= sh.getLastRow()) {
+        syncOpeningBalancesFromArchiveLastRow_(sh.getParent(), null, true);
+      }
+    }
+  } catch (err) {}
 }
 
 function menuSetWebToken() {
@@ -129,6 +139,11 @@ function menuSetWebToken() {
 function menuBackfillRates() {
   const res = backfillMissingRatesInSheet();
   SpreadsheetApp.getUi().alert(`تم فحص الأسعار وتحديث ${res.updated} معاملة من الإنترنت.`);
+}
+
+function menuSyncForeignArchive() {
+  const res = syncForeignArchiveAndWalletsManually();
+  SpreadsheetApp.getUi().alert(res.message || 'تمت مزامنة أرشيف الأجنبي والمحافظ بنجاح.');
 }
 
 // ===== Client RPC API (google.script.run & REST dispatch) =====
@@ -171,6 +186,10 @@ function apiSetGeminiKey(key) {
 
 function apiBackfillRates() {
   return backfillMissingRatesInSheet();
+}
+
+function apiSyncWalletsFromArchive() {
+  return syncForeignArchiveAndWalletsManually();
 }
 
 function apiAddPerson(personName, phone) {

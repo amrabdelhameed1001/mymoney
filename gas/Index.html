@@ -338,16 +338,43 @@
         <div class="card">
           <div class="card-title">
             <span>💱 الأرصدة الأجنبية والذهب (بتسعير مباشر من الإنترنت اليوم)</span>
-            <span style="font-size:0.95rem; font-weight:700; color:var(--accent);">
-              إجمالي المحفظة: <span id="totalPortfolioVal" class="ltr">0 EGP</span>
-            </span>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <span style="font-size:0.95rem; font-weight:700; color:var(--accent);">
+                إجمالي المحفظة: <span id="totalPortfolioVal" class="ltr">0 EGP</span>
+              </span>
+              <button class="btn btn-sm btn-outline" onclick="syncArchiveToWallets()">🔁 مزامنة من أرشيف الأجنبي</button>
+              <button class="btn btn-sm btn-outline" onclick="refreshAllData(false, true)">🔄 تحديث</button>
+            </div>
           </div>
           <div id="walletsGrid" class="grid-3"></div>
         </div>
 
+        <div class="card" id="archiveLastRowCard" style="display:none;">
+          <div class="card-title">
+            <span>📌 ملخص آخر صف موثق في أرشيف الأجنبي (<span id="archiveLastDateSpan" class="ltr"></span>)</span>
+            <span class="badge badge-ok" id="archiveLastAmountSpan"></span>
+          </div>
+          <div class="grid-2">
+            <div class="inline-panel" style="margin-bottom:0; background:#eff6ff; border-color:#93c5fd;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:8px;">
+                <strong style="color:var(--primary);">💼 عمود 1: باقي مستحقات الشغل (في مؤشرات)</strong>
+                <span id="workPendingBadge" class="badge badge-inc ltr"></span>
+              </div>
+              <div id="workPendingLinesBox" style="white-space:pre-line; line-height:1.8; font-size:0.88rem;"></div>
+            </div>
+            <div class="inline-panel" style="margin-bottom:0; background:#ecfdf5; border-color:#86efac;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:8px;">
+                <strong style="color:#065f46;">🏦 عمود 2: ما معك فعليًا (كما هو مسجل بآخر صف)</strong>
+                <span id="handSnapshotBadge" class="badge badge-ok ltr"></span>
+              </div>
+              <div id="handSnapshotLinesBox" style="white-space:pre-line; line-height:1.8; font-size:0.88rem;"></div>
+            </div>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-title">📜 سجل حركات العملات والذهب</div>
-          <div class="table-wrap" style="max-height:420px;">
+          <div class="table-wrap" style="max-height:360px;">
             <table>
               <thead>
                 <tr>
@@ -357,11 +384,32 @@
                   <th>المبلغ</th>
                   <th>سعر الصرف</th>
                   <th>المكافئ EGP</th>
-                  <th>المصدر</th>
+                  <th>الحالة</th>
                   <th>الملاحظات</th>
                 </tr>
               </thead>
               <tbody id="fxHistoryBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>📚 أرشيف الأجنبي الكامل (منظم سطراً بسطر)</span>
+            <button class="btn btn-sm btn-outline" id="btnToggleArchiveOrder" onclick="toggleArchiveOrder()">⬇️ الأحدث أولاً</button>
+          </div>
+          <div class="table-wrap" style="max-height:520px;">
+            <table>
+              <thead>
+                <tr>
+                  <th style="min-width:95px;">التاريخ</th>
+                  <th style="min-width:105px;">المبلغ</th>
+                  <th style="min-width:140px;">التصنيف / المصدر</th>
+                  <th style="min-width:240px;">باقي الشغل (مستحقات مؤشرات)</th>
+                  <th style="min-width:290px;">الرصيد الأجنبي والذهب الفعلي</th>
+                </tr>
+              </thead>
+              <tbody id="foreignArchiveBody"></tbody>
             </table>
           </div>
         </div>

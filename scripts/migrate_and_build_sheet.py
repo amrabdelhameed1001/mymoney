@@ -474,7 +474,7 @@ def migrate_all() -> dict[str, Any]:
                         "rate_source": "واقع المعاملة",
                         "counter_currency": "EGP",
                         "counter_amount": round(pos_amt, 2),
-                        "cycle": "أرشيف 2023-2026/08" if date_str < "2026-08-23" else "نشط (بعد 2026-08-23)",
+                        "cycle": "أرشيف (شمله جرد آخر صف)" if date_str <= "2026-11-26" else "نشط (بعد 2026-08-23)",
                         "notes": item,
                     }
                 )
@@ -494,7 +494,7 @@ def migrate_all() -> dict[str, Any]:
                     "rate_source": "واقع المعاملة",
                     "counter_currency": "EGP",
                     "counter_amount": round(pos_amt, 2),
-                    "cycle": "نشط (بعد 2026-08-23)",
+                    "cycle": "أرشيف (شمله جرد آخر صف)" if date_str <= "2026-11-26" else "نشط (بعد 2026-08-23)",
                     "notes": item,
                 }
             )
@@ -511,13 +511,18 @@ def migrate_all() -> dict[str, Any]:
         if dt is None and raw_amt is None and cat_txt is None:
             continue
         date_str = dt.strftime("%Y-%m-%d") if isinstance(dt, datetime.datetime) else str(dt or "")
+        amt_clean = (
+            int(raw_amt)
+            if isinstance(raw_amt, float) and raw_amt.is_integer()
+            else (round(float(raw_amt), 2) if isinstance(raw_amt, (int, float)) else str(raw_amt or "").strip())
+        )
         foreign_archive.append(
             [
                 date_str,
-                str(raw_amt if raw_amt is not None else ""),
-                str(cat_txt or "").replace("\n", " | "),
-                str(n1 or "").replace("\n", " | "),
-                str(n2 or "").replace("\n", " | "),
+                amt_clean,
+                str(cat_txt or "").strip(),
+                str(n1 or "").strip(),
+                str(n2 or "").strip(),
             ]
         )
 
@@ -597,18 +602,12 @@ def migrate_all() -> dict[str, Any]:
     r_sar_aug, src_sar_aug = get_historical_rate("SAR", "2026-08-23", cache)
     r_gold_aug, src_gold_aug = get_historical_rate("GOLD_24K", "2026-08-23", cache)
 
-    # Note: 2026-08-23 audited snapshot in الأجنبي R43:
-    # 2000 USD, 30000 SAR (from Umrah/salaries in hand, plus 1790 SAR prior? R43 says 30,000 ريال), 15g GOLD_24K
-    # Then post-2026-08-23 discrete outflows in SAR (1049 phone, 1000 umrah expenses, 500 Hajj, and the 3 exchanges 500+500+1000 already added from مصاريف وواردات!)
-    # And +50 USD from Hajj on 2026-08-28 (حسابي مع الحاج R80) & -800 USD? Wait: R43 already deducted 800 USD ("2000 دولار (الحاج خد 800 لعمي هاني)").
+    # 2026-08-23 (updated through 2026-11-26 in last row) audited snapshot directly from الأجنبي R43:
+    # 2000 USD, 30000 SAR, 15g GOLD_24K (3 bars)
     reconciled_entries = [
-        ("2026-08-23", "رصيد افتتاحي موثق", "USD", 2000.0, r_usd_aug, src_usd_aug, "رصيد الدولار الموثق في جرد شيت الأجنبي (بعد خصم 800 لعمي هاني)"),
-        ("2026-08-28", "تحويل / استلام", "USD", 50.0, r_usd_aug, src_usd_aug, "الحاج اداهوملي (شيت حسابي مع الحاج)"),
-        ("2026-08-23", "رصيد افتتاحي موثق", "SAR", 30000.0, r_sar_aug, src_sar_aug, "رصيد الريال الموثق في جرد شيت الأجنبي (أغسطس 2026)"),
-        ("2026-08-23", "مصروف أجنبي", "SAR", -1049.0, r_sar_aug, src_sar_aug, "تلفون الحاج محمد خردة (مذكور في ملاحظات الأجنبي وحساب الحاج)"),
-        ("2026-08-23", "مصروف أجنبي", "SAR", -1000.0, r_sar_aug, src_sar_aug, "مصاريف العمرة التالتة (مذكور في ملاحظات الأجنبي)"),
-        ("2026-09-09", "مصروف أجنبي", "SAR", -500.0, get_historical_rate("SAR", "2026-09-09", cache)[0], "واقع المعاملة (6800 ج)", "الحاج خدهم لعمرته (مذكور في الأجنبي وحساب الحاج)"),
-        ("2026-08-23", "رصيد افتتاحي موثق", "GOLD_24K", 15.0, r_gold_aug, src_gold_aug, "رصيد الذهب الموثق في جرد شيت الأجنبي (3 سبائك 15 جرام)"),
+        ("2026-08-23", "رصيد افتتاحي موثق (آخر صف بأرشيف الأجنبي)", "USD", 2000.0, r_usd_aug, src_usd_aug, "2000 دولار (الحاج خد 800 لعمي هاني)"),
+        ("2026-08-23", "رصيد افتتاحي موثق (آخر صف بأرشيف الأجنبي)", "SAR", 30000.0, r_sar_aug, src_sar_aug, "30,000 ريال (شامل مصاريف العمرة وتلفون الحاج محمد والبدل مع عجمي وسبيكة 26/11)"),
+        ("2026-08-23", "رصيد افتتاحي موثق (آخر صف بأرشيف الأجنبي)", "GOLD_24K", 15.0, r_gold_aug, src_gold_aug, "15 جرام دهب (3 سبايك)"),
     ]
     for dt_s, op_s, cur_s, amt_s, rt_s, src_s, note_s in reconciled_entries:
         fx_ledger.append(
@@ -1320,17 +1319,43 @@ def build_workbook(data: dict[str, Any]) -> None:
     style_sheet_rtl(ws_arch, freeze="A2")
     ws_arch.sheet_properties.tabColor = "64748B"
 
-    arch_headers = ["التاريخ", "المبلغ الأصلي", "التصنيف", "ملاحظات", "ملاحظات تفصيلية"]
+    arch_headers = [
+        "التاريخ",
+        "المبلغ المستلم / المصروف",
+        "التصنيف / المصدر",
+        "باقي الشغل (مستحقات مؤشرات المتبقية)",
+        "الرصيد الأجنبي والذهب الفعلي (وما صُرف منها)",
+    ]
     for c_idx, h in enumerate(arch_headers, 1):
         ws_arch.cell(1, c_idx, h)
-    apply_header_style(ws_arch, 1, len(arch_headers), bg_hex="475569")
+    apply_header_style(ws_arch, 1, len(arch_headers), bg_hex="1E3A5F")
 
+    mint_fill = PatternFill("solid", fgColor="ECFDF5")
+    mint_font = Font(name="Cairo", size=10, bold=True, color="065F46")
+    total_arch = len(data["foreign_archive"])
     for r_offset, row in enumerate(data["foreign_archive"], 2):
+        is_last_arch = (r_offset - 1) == total_arch
         for c_idx, val in enumerate(row, 1):
             cell = ws_arch.cell(r_offset, c_idx, val)
-            cell.font = body_font
+            cell.font = mint_font if is_last_arch else body_font
             cell.border = border_all
-            cell.alignment = Alignment(wrap_text=True, vertical="top")
+            if is_last_arch:
+                cell.fill = mint_fill
+            elif r_offset % 2 == 1:
+                cell.fill = zebra_fill
+            if c_idx == 2 and isinstance(val, (int, float)):
+                cell.number_format = "#,##0.##"
+            cell.alignment = Alignment(
+                wrap_text=True,
+                vertical="top",
+                horizontal="center" if c_idx in (1, 2) else "right",
+            )
+        line_est = max(
+            1,
+            *(len(str(row[col_i] or "").splitlines()) or [1] for col_i in (2, 3, 4)),
+            *(max(1, len(str(row[col_i] or "")) // w_div) for col_i, w_div in ((2, 18), (3, 42), (4, 52))),
+        )
+        ws_arch.row_dimensions[r_offset].height = min(360, max(24, line_est * 18 + 8))
 
     # Auto-fit generous column widths across all sheets
     col_widths = {
@@ -1341,7 +1366,7 @@ def build_workbook(data: dict[str, Any]) -> None:
         "الأرصدة والعملات": {1: 11, 2: 13, 3: 18, 4: 14, 5: 14, 6: 16, 7: 18, 8: 26, 9: 14, 10: 14, 11: 22, 12: 40},
         "التصنيفات والقواعد": {1: 32, 2: 22, 3: 16, 4: 15, 5: 15, 6: 14},
         "سجل الأسعار": {1: 14, 2: 14, 3: 18, 4: 34},
-        "أرشيف الأجنبي": {1: 13, 2: 16, 3: 22, 4: 45, 5: 55},
+        "أرشيف الأجنبي": {1: 14, 2: 18, 3: 24, 4: 54, 5: 66},
     }
     for sname, widths in col_widths.items():
         ws = wb[sname]
