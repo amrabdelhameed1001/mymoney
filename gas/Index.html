@@ -83,7 +83,8 @@
             <textarea id="voiceInput" class="voice-textarea" placeholder="هيظهر كلامك هنا فورياً... أو اكتب / استعمل ميكروفون الكيبورد ثم اضغط تحليل"></textarea>
 
             <div style="display:flex; gap:10px; justify-content:center; margin-top:12px; flex-wrap:wrap;">
-              <button id="btnAnalyze" class="btn btn-primary" onclick="analyzeCurrentText()">✨ تحليل وترجمة على الجداول</button>
+              <button id="btnAnalyze" class="btn btn-primary" onclick="analyzeCurrentText()">⚡ تحليل فوري وترجمة على الجداول</button>
+              <button id="btnAnalyzeAi" class="btn btn-accent" onclick="analyzeWithGeminiAi()" style="display:none;">🤖 تحليل بـ Gemini AI</button>
               <button class="btn btn-outline" onclick="addEmptyDraftCard()">➕ إضافة بند يدوي</button>
               <button class="btn btn-outline" onclick="clearVoiceDrafts()">🗑️ مسح</button>
             </div>
@@ -456,6 +457,7 @@
     window.__TRUSTED_HOST__ = <?!= typeof IS_TRUSTED_HOST !== 'undefined' && IS_TRUSTED_HOST ? 'true' : 'false' ?>;
     window.__DEFAULT_GAS_URL__ = 'https://script.google.com/macros/s/AKfycbxQ6BA9GQ5wIHFQSFKdaFsNO_Z2KYSlt53CWpeAhwMTzs7Di6qPg6yMoZ9clzbwq-AO5Q/exec';
   </script>
+  <?!= include('ParserCore'); ?>
   <?!= include('Client'); ?>
 </body>
 </html>

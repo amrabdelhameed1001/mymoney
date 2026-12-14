@@ -17,11 +17,16 @@ function getTargetSpreadsheet_() {
 
 function loadLearnedRulesSafe_() {
   try {
+    const cache = CacheService.getScriptCache();
+    const cached = cache.get('LEARNED_RULES_V1');
+    if (cached) {
+      return JSON.parse(cached);
+    }
     const ss = getTargetSpreadsheet_();
     const sh = ss.getSheetByName(SHEET_NAMES.RULES);
     if (!sh || sh.getLastRow() < 2) return [];
     const vals = sh.getRange(2, 1, sh.getLastRow() - 1, 6).getValues();
-    return vals
+    const rules = vals
       .filter((r) => r[0] && r[1])
       .map((r) => ({
         keyword: String(r[0]).trim(),
@@ -31,6 +36,8 @@ function loadLearnedRulesSafe_() {
         person: String(r[4] || '').trim(),
         count: Number(r[5] || 1)
       }));
+    try { cache.put('LEARNED_RULES_V1', JSON.stringify(rules.slice(0, 260)), 600); } catch (e) {}
+    return rules;
   } catch (e) {
     return [];
   }
@@ -381,7 +388,7 @@ function getChunkedCache_(keyPrefix) {
 function invalidateAppCache_() {
   try {
     const cache = CacheService.getScriptCache();
-    cache.removeAll(['APP_SNAP_V2_LEN', 'APP_SNAP_V2_0', 'APP_SNAP_V2_1', 'APP_SNAP_V2_2', 'APP_SNAP_V2_3']);
+    cache.removeAll(['LEARNED_RULES_V1', 'APP_SNAP_V2_LEN', 'APP_SNAP_V2_0', 'APP_SNAP_V2_1', 'APP_SNAP_V2_2', 'APP_SNAP_V2_3']);
   } catch (e) {}
 }
 

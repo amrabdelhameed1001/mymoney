@@ -78,6 +78,12 @@ def generate_png_icon(size: int, dest: Path) -> None:
     final_img.save(dest, "PNG")
 
 
+def extract_between(text: str, start_marker: str, end_marker: str) -> str:
+    s_idx = text.index(start_marker) + len(start_marker)
+    e_idx = text.index(end_marker)
+    return text[s_idx:e_idx].strip()
+
+
 def build() -> None:
     DOCS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -85,12 +91,21 @@ def build() -> None:
     generate_png_icon(512, DOCS_DIR / "icon-512.png")
     generate_png_icon(64, DOCS_DIR / "favicon.png")
 
+    # Sync canonical pure-JS parser core from Config.gs + ParserService.gs into ParserCore.html
+    config_src = (GAS_DIR / "Config.gs").read_text(encoding="utf-8")
+    parser_src = (GAS_DIR / "ParserService.gs").read_text(encoding="utf-8")
+    shared_cfg = extract_between(config_src, "// === BEGIN SHARED CONFIG ===", "// === END SHARED CONFIG ===")
+    shared_parser = extract_between(parser_src, "// === BEGIN SHARED CLIENT PARSER ===", "// === END SHARED CLIENT PARSER ===")
+    parser_core_html = f"<script>\n{shared_cfg}\n\n{shared_parser}\n</script>\n"
+    (GAS_DIR / "ParserCore.html").write_text(parser_core_html, encoding="utf-8")
+
     index_src = (GAS_DIR / "Index.html").read_text(encoding="utf-8")
     styles_src = (GAS_DIR / "Styles.html").read_text(encoding="utf-8")
     client_src = (GAS_DIR / "Client.html").read_text(encoding="utf-8")
 
     # Replace Google Apps Script server-side template tags
     out = index_src.replace("<?!= include('Styles'); ?>", styles_src)
+    out = out.replace("<?!= include('ParserCore'); ?>", parser_core_html)
     out = out.replace("<?!= include('Client'); ?>", client_src)
     out = out.replace(
         "<?!= typeof IS_TRUSTED_HOST !== 'undefined' && IS_TRUSTED_HOST ? 'true' : 'false' ?>",

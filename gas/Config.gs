@@ -19,6 +19,7 @@ var SHEET_NAMES = {
   ARCHIVE_FOREIGN: 'أرشيف الأجنبي'
 };
 
+// === BEGIN SHARED CONFIG ===
 var UNIFIED_CATEGORIES = [
   'تبرعات',
   'أكل وشرب',
@@ -144,6 +145,7 @@ var BUILTIN_KEYWORD_RULES = [
   // راتب وشغل (إيرادات)
   { kw: ['راتب', 'مؤشرات', 'قبض', 'مكافأة', 'مكافئة', 'فريلانس', 'شغل مع', 'مستقل', 'عمولة', 'بونص'], cat: 'راتب وشغل', type: 'إيراد' }
 ];
+// === END SHARED CONFIG ===
 
 function getGeminiApiKey_() {
   try {

@@ -213,6 +213,8 @@
 
     document.getElementById('todayBadge').textContent = res.todayStr;
     document.getElementById('geminiStatusBadge').textContent = res.hasGeminiKey ? 'مفعل ✅' : 'غير مفعل (المحرك المدمج نشط)';
+    const aiBtn = document.getElementById('btnAnalyzeAi');
+    if (aiBtn) aiBtn.style.display = res.hasGeminiKey ? 'inline-flex' : 'none';
 
     populateFilterSelects(Boolean(initPeriod));
     if (initPeriod) {
@@ -624,6 +626,15 @@
     analyzeCurrentText();
   }
 
+  function getClientTodayStr_() {
+    if (APP_STATE.todayStr) return APP_STATE.todayStr;
+    try {
+      return new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+    } catch (e) {
+      return new Date().toISOString().slice(0, 10);
+    }
+  }
+
   function analyzeCurrentText() {
     if (isSpeechListening && recognition) {
       userStoppedSpeech = true;
@@ -634,13 +645,94 @@
       showToast('من فضلك سجل صوتك أو اكتب جملة أولاً', 'error');
       return;
     }
-    const btn = document.getElementById('btnAnalyze');
+
+    // Fast <3ms client-side analysis using cached learned rules & live rates!
+    if (typeof parseLocallyEgyptianArabic_ === 'function') {
+      const todayStr = getClientTodayStr_();
+      const learned = (APP_STATE.data && APP_STATE.data.learnedRules) || [];
+      const rawItems = parseLocallyEgyptianArabic_(txt, todayStr, learned);
+      const walletMap = {};
+      ((APP_STATE.data && APP_STATE.data.wallets) || []).forEach((w) => {
+        walletMap[w.currency] = w;
+      });
+
+      const needsHistoricalFetch = [];
+      const drafts = rawItems.map((it, idx) => {
+        const cur = it.currency || 'EGP';
+        const dt = it.date || todayStr;
+        let rate = 1;
+        let rateSource = 'ثابت (EGP)';
+
+        if (it.customRate && Number(it.customRate) > 0) {
+          rate = Number(it.customRate);
+          rateSource = 'واقع المعاملة / يدوي';
+        } else if (cur !== 'EGP') {
+          if (dt >= todayStr && walletMap[cur] && walletMap[cur].liveRate) {
+            rate = Number(walletMap[cur].liveRate);
+            rateSource = walletMap[cur].rateSource || 'سعر اليوم من الإنترنت';
+          } else {
+            rate = (walletMap[cur] && walletMap[cur].liveRate) ? Number(walletMap[cur].liveRate) : 1;
+            rateSource = '⏳ جاري جلب سعر هذا التاريخ...';
+            needsHistoricalFetch.push({ idx: idx, cur: cur, dt: dt });
+          }
+        }
+
+        const amt = Number(it.amount) || 0;
+        return Object.assign({}, it, {
+          draftId: `DRAFT-${Date.now()}-${idx}`,
+          rate: rate,
+          egpValue: Math.round(amt * rate * 100) / 100,
+          rateSource: rateSource,
+          rateDateUsed: dt
+        });
+      });
+
+      loadDraftsFromParserResult({
+        ok: true,
+        transcript: txt,
+        engine: '⚡ التحليل الفوري (أقل من ثانية)',
+        items: drafts
+      });
+
+      // Async fetch exact historical internet rates if any item has a past foreign date
+      needsHistoricalFetch.forEach((job) => {
+        callBackend('apiLookupRate', [job.cur, job.dt])
+          .then((res) => {
+            if (res && APP_STATE.drafts[job.idx]) {
+              const d = APP_STATE.drafts[job.idx];
+              d.rate = res.rate;
+              d.rateSource = res.source;
+              d.egpValue = Math.round((Number(d.amount) || 0) * res.rate * 100) / 100;
+              renderDraftCards();
+            }
+          })
+          .catch(() => {});
+      });
+      return;
+    }
+
+    // Fallback to server if ParserCore didn't load
+    analyzeWithGeminiAi(true);
+  }
+
+  function analyzeWithGeminiAi(forceLocal) {
+    if (isSpeechListening && recognition) {
+      userStoppedSpeech = true;
+      recognition.stop();
+    }
+    const txt = document.getElementById('voiceInput').value.trim();
+    if (!txt) {
+      showToast('من فضلك سجل صوتك أو اكتب جملة أولاً', 'error');
+      return;
+    }
+    const btn = document.getElementById('btnAnalyzeAi') || document.getElementById('btnAnalyze');
+    const origText = btn.textContent;
     btn.disabled = true;
-    btn.textContent = '⏳ جاري التحليل والبحث عن الأسعار...';
-    callBackend('apiParseVoiceText', [txt])
+    btn.textContent = '⏳ جاري التحليل عبر Gemini...';
+    callBackend('apiParseVoiceText', [txt, forceLocal ? { forceLocal: true } : {}])
       .then((res) => {
         btn.disabled = false;
-        btn.textContent = '✨ تحليل وترجمة على الجداول';
+        btn.textContent = origText;
         if (!res || !res.ok) {
           showToast(res ? res.error : 'تعذر التحليل', 'error');
           return;
@@ -649,7 +741,7 @@
       })
       .catch((err) => {
         btn.disabled = false;
-        btn.textContent = '✨ تحليل وترجمة على الجداول';
+        btn.textContent = origText;
         showToast('خطأ: ' + err.message, 'error');
       });
   }

@@ -70,7 +70,7 @@ function callGeminiGenerateContent_(apiKey, payload) {
   const tried = {};
   const seedCandidates = [];
   if (cachedModel) seedCandidates.push(cachedModel);
-  ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-3.8-flash', 'gemini-4-hydrogen'].forEach((m) => {
+  ['gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-4-hydrogen'].forEach((m) => {
     if (seedCandidates.indexOf(m) < 0) seedCandidates.push(m);
   });
 
@@ -309,9 +309,9 @@ function stripJsonFence_(str) {
 }
 
 // =====================================================================
-// المحرك الذكي المدمج (يعمل محلياً داخل Apps Script بدون الحاجة لأي API Key)
+// المحرك الذكي المدمج (يعمل محلياً في المتصفح والسيرفر في أقل من 3 مللي ثانية)
 // =====================================================================
-
+// === BEGIN SHARED CLIENT PARSER ===
 function parseLocallyEgyptianArabic_(rawText, todayStr, learnedRules) {
   const normalized = normalizeArabicDigitsAndText_(rawText);
   const globalDate = extractDateFromArabic_(normalized, todayStr);
@@ -803,6 +803,7 @@ function shiftDateSafe_(dateStr, deltaDays) {
   d.setUTCDate(d.getUTCDate() + deltaDays);
   return d.toISOString().slice(0, 10);
 }
+// === END SHARED CLIENT PARSER ===
 
 // Node.js unit-test export support (harmless in Google Apps Script V8)
 if (typeof module !== 'undefined' && module.exports) {

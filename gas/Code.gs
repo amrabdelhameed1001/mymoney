@@ -45,7 +45,7 @@ function doPost(e) {
     const handlers = {
       apiVerifyToken: () => ({ ok: true }),
       apiGetInitialData: () => apiGetInitialData(args[0]),
-      apiParseVoiceText: () => apiParseVoiceText(args[0]),
+      apiParseVoiceText: () => apiParseVoiceText(args[0], args[1]),
       apiParseAudioBlob: () => apiParseAudioBlob(args[0], args[1]),
       apiLookupRate: () => apiLookupRate(args[0], args[1]),
       apiSaveTransactions: () => apiSaveTransactions(args[0]),
@@ -132,8 +132,8 @@ function apiGetInitialData(filters) {
   return getDashboardAndAppData(filters);
 }
 
-function apiParseVoiceText(transcript) {
-  return parseVoiceOrTextInput(transcript);
+function apiParseVoiceText(transcript, options) {
+  return parseVoiceOrTextInput(transcript, options);
 }
 
 function apiParseAudioBlob(base64Audio, mimeType) {
