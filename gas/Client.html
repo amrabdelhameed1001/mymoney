@@ -11,6 +11,7 @@
 
   let recognition = null;
   let isSpeechListening = false;
+  let userStoppedSpeech = false;
   let mediaRecorder = null;
   let audioChunks = [];
   let isBlobRecording = false;
@@ -315,43 +316,58 @@
     }
 
     if (isSpeechListening && recognition) {
+      userStoppedSpeech = true;
       recognition.stop();
       return;
     }
 
-    recognition = new SpeechRec();
-    recognition.lang = 'ar-EG';
-    recognition.interimResults = true;
-    recognition.continuous = false;
-
     const btn = document.getElementById('btnSpeechMic');
     const status = document.getElementById('micStatus');
     const box = document.getElementById('voiceInput');
-    let finalTranscript = '';
+
+    userStoppedSpeech = false;
+    let committedText = box.value.trim() ? box.value.trim() + ' ' : '';
+    let latestSessionFinal = '';
     let speechErrorShown = false;
+
+    recognition = new SpeechRec();
+    recognition.lang = 'ar-EG';
+    recognition.interimResults = true;
+    recognition.continuous = true;
 
     recognition.onstart = () => {
       isSpeechListening = true;
       speechErrorShown = false;
       btn.classList.add('recording');
-      status.textContent = '🎧 جاري الاستماع... اتكلم دلوقتي (مثال: صرفت 500 جنيه فواكه النهاردة)';
+      btn.textContent = '⏹️';
+      status.textContent = '🎧 المايك مفتوح — اتكلم براحتك حتى لو وقفت ثواني، ولما تخلص اضغط ⏹️ للتحليل';
     };
 
     recognition.onresult = (event) => {
-      let interim = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
+      let sessionFinal = '';
+      let sessionInterim = '';
+      for (let i = 0; i < event.results.length; i++) {
         const piece = event.results[i][0].transcript;
         if (event.results[i].isFinal) {
-          finalTranscript += piece + ' ';
+          sessionFinal += piece + ' ';
         } else {
-          interim += piece;
+          sessionInterim += piece;
         }
       }
-      box.value = (finalTranscript + interim).trim();
+      latestSessionFinal = sessionFinal;
+      box.value = (committedText + sessionFinal + sessionInterim).trim();
     };
 
     recognition.onerror = (ev) => {
+      // Ignore silent pauses when user hasn't stopped yet; onend will seamlessly restart
+      if (ev.error === 'no-speech' && !userStoppedSpeech) {
+        return;
+      }
+      if (ev.error === 'aborted' && userStoppedSpeech) {
+        return;
+      }
       speechErrorShown = true;
+      userStoppedSpeech = true;
       if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
         status.textContent = '⚠️ المتصفح أو إطار Google Apps Script منع الميكروفون. استخدم رابط GitHub Pages للميكروفون المباشر، أو اضغط داخل المربع واستخدم مايك الكيبورد.';
         showToast('إذن الميكروفون مرفوض — استخدم رابط GitHub Pages أو مايك الكيبورد', 'error');
@@ -361,9 +377,26 @@
     };
 
     recognition.onend = () => {
+      if (latestSessionFinal) {
+        committedText = (committedText + latestSessionFinal).trim() + ' ';
+        latestSessionFinal = '';
+      }
+
+      if (!userStoppedSpeech && !speechErrorShown) {
+        // Auto-restart after browser silence timeout so pausing never cuts off speech
+        try {
+          setTimeout(() => {
+            if (!userStoppedSpeech && recognition) recognition.start();
+          }, 120);
+          return;
+        } catch (e) {}
+      }
+
       isSpeechListening = false;
       btn.classList.remove('recording');
+      btn.textContent = '🎙️';
       if (speechErrorShown) return;
+
       const txt = box.value.trim();
       if (txt) {
         status.textContent = '✅ تم التقاط الصوت! جاري التحليل الذكي...';
@@ -450,6 +483,10 @@
   }
 
   function analyzeCurrentText() {
+    if (isSpeechListening && recognition) {
+      userStoppedSpeech = true;
+      recognition.stop();
+    }
     const txt = document.getElementById('voiceInput').value.trim();
     if (!txt) {
       showToast('من فضلك سجل صوتك أو اكتب جملة أولاً', 'error');
