@@ -47,71 +47,111 @@ function parseVoiceOrTextInput(transcript, options) {
   });
 }
 
+function tryGeminiModel_(modelName, apiKey, payload) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  return UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify(payload),
+    muteHttpExceptions: true
+  });
+}
+
+function isRetriableGeminiStatus_(code) {
+  return code === 404 || code === 429 || code === 500 || code === 502 || code === 503;
+}
+
 /**
- * استدعاء Gemini API مع اكتشاف تلقائي لأحدث موديل متاح على مفتاح المستخدم (لتفادي خطأ 404 عند تحديث الموديلات)
+ * استدعاء Gemini API مع اكتشاف تلقائي لأفضل موديل متاح والانتقال لموديل بديل عند الضغط (503 / 429)
  */
 function callGeminiGenerateContent_(apiKey, payload) {
   const cache = typeof CacheService !== 'undefined' ? CacheService.getScriptCache() : null;
   const cachedModel = cache ? cache.get('GEMINI_ACTIVE_MODEL') : null;
-  const candidates = cachedModel
-    ? [cachedModel]
-    : ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'];
+  const tried = {};
+  const seedCandidates = [];
+  if (cachedModel) seedCandidates.push(cachedModel);
+  ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-3.8-flash', 'gemini-4-hydrogen'].forEach((m) => {
+    if (seedCandidates.indexOf(m) < 0) seedCandidates.push(m);
+  });
 
   let lastRes = null;
-  for (let i = 0; i < candidates.length; i++) {
-    const model = candidates[i];
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const res = UrlFetchApp.fetch(url, {
-      method: 'post',
-      contentType: 'application/json',
-      payload: JSON.stringify(payload),
-      muteHttpExceptions: true
-    });
+  for (let i = 0; i < seedCandidates.length; i++) {
+    const model = seedCandidates[i];
+    tried[model] = true;
+    const res = tryGeminiModel_(model, apiKey, payload);
     const code = res.getResponseCode();
     if (code === 200) {
       if (cache) cache.put('GEMINI_ACTIVE_MODEL', model, 21600);
       return { ok: true, model: model, body: JSON.parse(res.getContentText()) };
     }
     lastRes = res;
-    if (code !== 404) {
+    if (cache && model === cachedModel) {
+      cache.remove('GEMINI_ACTIVE_MODEL');
+    }
+    if (!isRetriableGeminiStatus_(code)) {
       return { ok: false, code: code, detail: res.getContentText().slice(0, 220) };
     }
   }
 
-  // If hardcoded candidates 404'd, dynamically query available models from API key
+  // Dynamically discover all active generateContent models on this API key and try up to 5
   try {
     const listUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
     const listRes = UrlFetchApp.fetch(listUrl, { muteHttpExceptions: true });
     if (listRes.getResponseCode() === 200) {
-      const models = (JSON.parse(listRes.getContentText()).models || []).filter(
-        (m) => Array.isArray(m.supportedGenerationMethods) &&
-          m.supportedGenerationMethods.indexOf('generateContent') >= 0 &&
-          !/tts|image|embedding|aqa|robotics|veo/i.test(m.name)
-      );
-      // Prefer newest flash/hydrogen variants sorted descending by name
-      models.sort((a, b) => String(b.name).localeCompare(String(a.name)));
-      const preferred = models.find((m) => /gemini.*(hydrogen|flash)/i.test(m.name)) || models.find((m) => /gemini/i.test(m.name)) || models[0];
-      if (preferred && preferred.name) {
-        const cleanName = preferred.name.replace(/^models\//, '');
-        const retryUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-        const retryRes = UrlFetchApp.fetch(retryUrl, {
-          method: 'post',
-          contentType: 'application/json',
-          payload: JSON.stringify(payload),
-          muteHttpExceptions: true
-        });
-        if (retryRes.getResponseCode() === 200) {
+      const models = (JSON.parse(listRes.getContentText()).models || [])
+        .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.indexOf('generateContent') >= 0)
+        .map((m) => String(m.name || '').replace(/^models\//, ''))
+        .filter((name, idx, arr) =>
+          name &&
+          arr.indexOf(name) === idx &&
+          !/tts|image|embedding|aqa|robotics|veo|lyria|gemma/i.test(name)
+        );
+
+      // Score: stable flash models first, then other flash/hydrogen, avoid preview unless needed
+      const scoreModel = (name) => {
+        let sc = 0;
+        if (/flash/i.test(name)) sc += 50;
+        if (/hydrogen/i.test(name)) sc += 45;
+        if (/lite/i.test(name)) sc += 10;
+        if (!/preview|exp|latest/i.test(name)) sc += 30;
+        if (/2\.5|3\.|4\./.test(name)) sc += 15;
+        return sc;
+      };
+      models.sort((a, b) => scoreModel(b) - scoreModel(a) || b.localeCompare(a));
+
+      let attempts = 0;
+      for (let i = 0; i < models.length && attempts < 5; i++) {
+        const cleanName = models[i];
+        if (tried[cleanName]) continue;
+        tried[cleanName] = true;
+        attempts++;
+        const retryRes = tryGeminiModel_(cleanName, apiKey, payload);
+        const rCode = retryRes.getResponseCode();
+        if (rCode === 200) {
           if (cache) cache.put('GEMINI_ACTIVE_MODEL', cleanName, 21600);
           return { ok: true, model: cleanName, body: JSON.parse(retryRes.getContentText()) };
         }
-        return { ok: false, code: retryRes.getResponseCode(), detail: retryRes.getContentText().slice(0, 220) };
+        lastRes = retryRes;
+        if (!isRetriableGeminiStatus_(rCode)) {
+          return { ok: false, code: rCode, detail: retryRes.getContentText().slice(0, 220) };
+        }
       }
     }
   } catch (e) {}
 
+  // Final brief backoff retry on first stable candidate if 503 transient spike
+  if (lastRes && (lastRes.getResponseCode() === 503 || lastRes.getResponseCode() === 429)) {
+    Utilities.sleep(900);
+    const finalTry = tryGeminiModel_(seedCandidates[0], apiKey, payload);
+    if (finalTry.getResponseCode() === 200) {
+      return { ok: true, model: seedCandidates[0], body: JSON.parse(finalTry.getContentText()) };
+    }
+    lastRes = finalTry;
+  }
+
   return {
     ok: false,
-    code: lastRes ? lastRes.getResponseCode() : 404,
+    code: lastRes ? lastRes.getResponseCode() : 503,
     detail: lastRes ? lastRes.getContentText().slice(0, 220) : ''
   };
 }
