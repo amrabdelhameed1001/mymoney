@@ -29,7 +29,7 @@ function parseVoiceOrTextInput(transcript, options) {
       return enrichDraftItemsWithRates_({
         ok: true,
         transcript: text,
-        engine: 'Gemini AI + قواعد الشيت',
+        engine: `Gemini AI (${aiRes.model || 'Flash'}) + قواعد الشيت`,
         items: aiRes.items
       });
     }
@@ -48,6 +48,75 @@ function parseVoiceOrTextInput(transcript, options) {
 }
 
 /**
+ * استدعاء Gemini API مع اكتشاف تلقائي لأحدث موديل متاح على مفتاح المستخدم (لتفادي خطأ 404 عند تحديث الموديلات)
+ */
+function callGeminiGenerateContent_(apiKey, payload) {
+  const cache = typeof CacheService !== 'undefined' ? CacheService.getScriptCache() : null;
+  const cachedModel = cache ? cache.get('GEMINI_ACTIVE_MODEL') : null;
+  const candidates = cachedModel
+    ? [cachedModel]
+    : ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'];
+
+  let lastRes = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i];
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = UrlFetchApp.fetch(url, {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify(payload),
+      muteHttpExceptions: true
+    });
+    const code = res.getResponseCode();
+    if (code === 200) {
+      if (cache) cache.put('GEMINI_ACTIVE_MODEL', model, 21600);
+      return { ok: true, model: model, body: JSON.parse(res.getContentText()) };
+    }
+    lastRes = res;
+    if (code !== 404) {
+      return { ok: false, code: code, detail: res.getContentText().slice(0, 220) };
+    }
+  }
+
+  // If hardcoded candidates 404'd, dynamically query available models from API key
+  try {
+    const listUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
+    const listRes = UrlFetchApp.fetch(listUrl, { muteHttpExceptions: true });
+    if (listRes.getResponseCode() === 200) {
+      const models = (JSON.parse(listRes.getContentText()).models || []).filter(
+        (m) => Array.isArray(m.supportedGenerationMethods) &&
+          m.supportedGenerationMethods.indexOf('generateContent') >= 0 &&
+          !/tts|image|embedding|aqa|robotics|veo/i.test(m.name)
+      );
+      // Prefer newest flash/hydrogen variants sorted descending by name
+      models.sort((a, b) => String(b.name).localeCompare(String(a.name)));
+      const preferred = models.find((m) => /gemini.*(hydrogen|flash)/i.test(m.name)) || models.find((m) => /gemini/i.test(m.name)) || models[0];
+      if (preferred && preferred.name) {
+        const cleanName = preferred.name.replace(/^models\//, '');
+        const retryUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const retryRes = UrlFetchApp.fetch(retryUrl, {
+          method: 'post',
+          contentType: 'application/json',
+          payload: JSON.stringify(payload),
+          muteHttpExceptions: true
+        });
+        if (retryRes.getResponseCode() === 200) {
+          if (cache) cache.put('GEMINI_ACTIVE_MODEL', cleanName, 21600);
+          return { ok: true, model: cleanName, body: JSON.parse(retryRes.getContentText()) };
+        }
+        return { ok: false, code: retryRes.getResponseCode(), detail: retryRes.getContentText().slice(0, 220) };
+      }
+    }
+  } catch (e) {}
+
+  return {
+    ok: false,
+    code: lastRes ? lastRes.getResponseCode() : 404,
+    detail: lastRes ? lastRes.getContentText().slice(0, 220) : ''
+  };
+}
+
+/**
  * تحليل تسجيل صوتي مباشر (Audio Blob Base64) عبر Gemini Multimodal API
  */
 function parseAudioBlobWithGemini(base64Audio, mimeType, todayOverride) {
@@ -63,6 +132,7 @@ function parseAudioBlobWithGemini(base64Audio, mimeType, todayOverride) {
   const prompt = buildGeminiSystemPrompt_(todayStr, learnedRules) +
     '\nاستمع للتسجيل الصوتي المرفق باللهجة المصرية، استخرج النص المنطوق في حقل "transcript" ثم استخرج المعاملات في مصفوفة "items" بصيغة JSON فقط.';
 
+  const cleanMime = String(mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
   const payload = {
     contents: [
       {
@@ -70,7 +140,7 @@ function parseAudioBlobWithGemini(base64Audio, mimeType, todayOverride) {
           { text: prompt },
           {
             inline_data: {
-              mime_type: mimeType || 'audio/webm',
+              mime_type: cleanMime,
               data: base64Audio
             }
           }
@@ -84,24 +154,18 @@ function parseAudioBlobWithGemini(base64Audio, mimeType, todayOverride) {
   };
 
   try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const res = UrlFetchApp.fetch(url, {
-      method: 'post',
-      contentType: 'application/json',
-      payload: JSON.stringify(payload),
-      muteHttpExceptions: true
-    });
-    if (res.getResponseCode() !== 200) {
-      return { ok: false, error: `تعذر تحليل الصوت عبر Gemini (HTTP ${res.getResponseCode()})` };
+    const apiRes = callGeminiGenerateContent_(apiKey, payload);
+    if (!apiRes.ok) {
+      return { ok: false, error: `تعذر تحليل الصوت عبر Gemini (HTTP ${apiRes.code}): ${apiRes.detail || ''}` };
     }
-    const raw = JSON.parse(res.getContentText());
+    const raw = apiRes.body;
     const txt = raw?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
     const parsed = JSON.parse(stripJsonFence_(txt));
     const items = normalizeGeminiItems_(parsed.items || [], todayStr);
     return enrichDraftItemsWithRates_({
       ok: true,
       transcript: parsed.transcript || '(تسجيل صوتي)',
-      engine: 'Gemini Multimodal Audio AI',
+      engine: `Gemini AI (${apiRes.model})`,
       items: items
     });
   } catch (e) {
@@ -120,18 +184,13 @@ function parseWithGeminiText_(text, todayStr, apiKey, learnedRules) {
         responseMimeType: 'application/json'
       }
     };
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const res = UrlFetchApp.fetch(url, {
-      method: 'post',
-      contentType: 'application/json',
-      payload: JSON.stringify(payload),
-      muteHttpExceptions: true
-    });
-    if (res.getResponseCode() !== 200) return null;
-    const raw = JSON.parse(res.getContentText());
+    const apiRes = callGeminiGenerateContent_(apiKey, payload);
+    if (!apiRes.ok) return null;
+    const raw = apiRes.body;
     const txt = raw?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
     const parsed = JSON.parse(stripJsonFence_(txt));
     return {
+      model: apiRes.model,
       items: normalizeGeminiItems_(parsed.items || [], todayStr)
     };
   } catch (e) {
