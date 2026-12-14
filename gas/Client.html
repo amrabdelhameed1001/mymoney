@@ -228,6 +228,7 @@
     }
     // Re-apply active local filters if user already filtered dashboard
     if (!initPeriod && APP_STATE.allTransactions.length > 0) {
+      renderQuickRecentTable(res.transactions || []);
       applyDashboardFilters();
       renderPeopleCards(res.peopleSummary || []);
       renderPeopleLedgerTable();
@@ -998,8 +999,8 @@
   // ==============================================================
   // RENDERING ALL VIEWS
   // ==============================================================
-  function renderAllViews(res) {
-    const recentSlice = (res.transactions || []).slice(0, 8);
+  function renderQuickRecentTable(txs) {
+    const recentSlice = (txs || []).slice(0, 8);
     document.getElementById('quickRecentBody').innerHTML = recentSlice.map((t) => `
       <tr>
         <td class="ltr">${esc(t.date)}</td>
@@ -1011,6 +1012,10 @@
         <td>${esc(t.person || '-')}</td>
       </tr>
     `).join('') || '<tr><td colspan="7" style="text-align:center;">لا توجد معاملات بعد</td></tr>';
+  }
+
+  function renderAllViews(res) {
+    renderQuickRecentTable(res.transactions || []);
 
     document.getElementById('kpiExp').textContent = fmtNum(res.kpis.totalExpensesEgp) + ' EGP';
     document.getElementById('kpiInc').textContent = fmtNum(res.kpis.totalIncomeEgp) + ' EGP';
@@ -1259,8 +1264,24 @@
         <td class="ltr"><strong>${fmtNum(r.egpEffect)}</strong></td>
         <td><span class="badge badge-ok">${esc(r.cycle)}</span></td>
         <td>${esc(r.notes)}</td>
+        <td><button class="btn btn-sm btn-danger" onclick="deletePersonEntryFlow('${esc(r.id)}')" title="حذف الحركة ${esc(r.id)}">🗑️</button></td>
       </tr>
-    `).join('') || '<tr><td colspan="8" style="text-align:center;">لا توجد حركات مطابقة</td></tr>';
+    `).join('') || '<tr><td colspan="9" style="text-align:center;">لا توجد حركات مطابقة</td></tr>';
+  }
+
+  function deletePersonEntryFlow(pId) {
+    if (!confirm(`هل تريد حذف حركة الشخص (${pId})؟ (سيتم أيضاً حذف المعاملة المرتبطة بها إن وُجدت)`)) return;
+    callBackend('apiDeletePersonEntry', [pId])
+      .then((res) => {
+        if (res && res.ok) {
+          showToast('تم حذف الحركة ' + pId + ' ومزامنة الشيت', 'success');
+          if (res.freshData) applyServerDataSnapshot(res.freshData, false, false);
+          else refreshAllData(false);
+        } else {
+          showToast(res ? res.error : 'تعذر الحذف', 'error');
+        }
+      })
+      .catch((err) => showToast('خطأ: ' + err.message, 'error'));
   }
 
   function normalizePhoneClient(raw) {

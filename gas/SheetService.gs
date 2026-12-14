@@ -393,11 +393,6 @@ function invalidateAppCache_() {
 }
 
 function getRawAppSnapshot_(forceRefresh) {
-  if (!forceRefresh) {
-    const cached = getChunkedCache_('APP_SNAP_V2');
-    if (cached) return cached;
-  }
-
   const ss = getTargetSpreadsheet_();
   ensureAhmedLedgerMigrated_(ss);
   const liveRates = getLivePortfolioRates(Boolean(forceRefresh));
@@ -596,7 +591,6 @@ function getRawAppSnapshot_(forceRefresh) {
     }
   };
 
-  putChunkedCache_('APP_SNAP_V2', JSON.stringify(snap), 300);
   return snap;
 }
 
@@ -705,22 +699,157 @@ function getDashboardAndAppData(filters) {
   };
 }
 
-/**
- * حذف معاملة بواسطة ID
- */
-function deleteTransactionById(txId) {
-  const ss = getTargetSpreadsheet_();
-  const shTx = ss.getSheetByName(SHEET_NAMES.TRANSACTIONS);
-  if (!shTx || shTx.getLastRow() < 2) return { ok: false, error: 'لم يتم العثور على المعاملة.' };
-  const ids = shTx.getRange(2, 1, shTx.getLastRow() - 1, 1).getValues();
-  for (let i = 0; i < ids.length; i++) {
-    if (String(ids[i][0]).trim() === String(txId).trim()) {
-      shTx.deleteRow(i + 2);
-      invalidateAppCache_();
-      return { ok: true, deletedId: txId, freshData: getDashboardAndAppData({}) };
+function deleteMatchingLinkedRow_(sheet, colCount, strictPred, loosePred) {
+  if (!sheet || sheet.getLastRow() < 2) return false;
+  const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, colCount).getValues();
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (strictPred(rows[i])) {
+      sheet.deleteRow(i + 2);
+      return true;
     }
   }
-  return { ok: false, error: 'ID غير موجود.' };
+  if (loosePred) {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (loosePred(rows[i])) {
+        sheet.deleteRow(i + 2);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * حذف معاملة بواسطة ID (مع تنظيف أي قيد مرتبط في حسابات الأشخاص والأرصدة والعملات)
+ */
+function deleteTransactionById(txId) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const ss = getTargetSpreadsheet_();
+    const shTx = ss.getSheetByName(SHEET_NAMES.TRANSACTIONS);
+    if (!shTx || shTx.getLastRow() < 2) return { ok: false, error: 'لم يتم العثور على المعاملة.' };
+    const rows = shTx.getRange(2, 1, shTx.getLastRow() - 1, 14).getValues();
+    for (let i = 0; i < rows.length; i++) {
+      if (String(rows[i][0]).trim() === String(txId).trim()) {
+        const r = rows[i];
+        const dateStr = normalizeDateStr_(r[1]);
+        const txType = String(r[2] || '').trim();
+        const itemTitle = String(r[3] || '').trim();
+        const amount = Math.abs(Number(r[5]) || 0);
+        const currency = String(r[6] || 'EGP').trim();
+        const person = String(r[10] || '').trim();
+        const txNotes = String(r[13] || '').trim();
+        const expectedLinkedNotes = itemTitle + (txNotes ? ` | ${txNotes}` : '');
+
+        shTx.deleteRow(i + 2);
+
+        if (person && txType === 'أشخاص') {
+          const shPpl = ss.getSheetByName(SHEET_NAMES.PEOPLE);
+          const pplBase = (pr) =>
+            normalizeDateStr_(pr[1]) === dateStr &&
+            String(pr[2] || '').trim() === person &&
+            String(pr[5] || 'EGP').trim() === currency &&
+            Math.abs((Number(pr[4]) || 0) - amount) < 0.01 &&
+            String(pr[9] || 'نشط').trim() === 'نشط';
+          deleteMatchingLinkedRow_(
+            shPpl,
+            11,
+            (pr) => pplBase(pr) && (String(pr[10] || '').trim() === expectedLinkedNotes || (itemTitle && String(pr[10] || '').indexOf(itemTitle) === 0)),
+            pplBase
+          );
+        }
+
+        if (currency !== 'EGP' || txType === 'تغيير عملة' || txType === 'ذهب واستثمار') {
+          const shFx = ss.getSheetByName(SHEET_NAMES.WALLETS);
+          const fxBase = (fr) =>
+            normalizeDateStr_(fr[1]) === dateStr &&
+            String(fr[3] || '').trim() === currency &&
+            Math.abs(Math.abs(Number(fr[4]) || 0) - amount) < 0.01;
+          deleteMatchingLinkedRow_(
+            shFx,
+            12,
+            (fr) => fxBase(fr) && (String(fr[11] || '').trim() === expectedLinkedNotes || (itemTitle && String(fr[11] || '').indexOf(itemTitle) === 0)),
+            fxBase
+          );
+        }
+
+        SpreadsheetApp.flush();
+        invalidateAppCache_();
+        return { ok: true, deletedId: txId, freshData: getDashboardAndAppData({}) };
+      }
+    }
+    return { ok: false, error: 'ID غير موجود.' };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * حذف حركة فردية من سجل حسابات الأشخاص بواسطة P-ID (مع حذف المعاملة المرتبطة إن وُجدت)
+ */
+function deletePersonEntryById(pId) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const ss = getTargetSpreadsheet_();
+    const shPpl = ss.getSheetByName(SHEET_NAMES.PEOPLE);
+    if (!shPpl || shPpl.getLastRow() < 2) return { ok: false, error: 'سجل الأشخاص فارغ.' };
+    const rows = shPpl.getRange(2, 1, shPpl.getLastRow() - 1, 11).getValues();
+    for (let i = 0; i < rows.length; i++) {
+      if (String(rows[i][0]).trim() === String(pId).trim()) {
+        const r = rows[i];
+        const dateStr = normalizeDateStr_(r[1]);
+        const person = String(r[2] || '').trim();
+        const amount = Math.abs(Number(r[4]) || 0);
+        const currency = String(r[5] || 'EGP').trim();
+        const pNotes = String(r[10] || '').trim();
+
+        shPpl.deleteRow(i + 2);
+
+        const shTx = ss.getSheetByName(SHEET_NAMES.TRANSACTIONS);
+        const txBase = (tr) =>
+          normalizeDateStr_(tr[1]) === dateStr &&
+          String(tr[2] || '').trim() === 'أشخاص' &&
+          String(tr[10] || '').trim() === person &&
+          String(tr[6] || 'EGP').trim() === currency &&
+          Math.abs((Number(tr[5]) || 0) - amount) < 0.01;
+        deleteMatchingLinkedRow_(
+          shTx,
+          14,
+          (tr) => {
+            if (!txBase(tr)) return false;
+            const item = String(tr[3] || '').trim();
+            const n = String(tr[13] || '').trim();
+            const joined = item + (n ? ` | ${n}` : '');
+            return pNotes === joined || (item && pNotes.indexOf(item) === 0);
+          },
+          txBase
+        );
+
+        if (currency !== 'EGP') {
+          const shFx = ss.getSheetByName(SHEET_NAMES.WALLETS);
+          const fxBase = (fr) =>
+            normalizeDateStr_(fr[1]) === dateStr &&
+            String(fr[3] || '').trim() === currency &&
+            Math.abs(Math.abs(Number(fr[4]) || 0) - amount) < 0.01;
+          deleteMatchingLinkedRow_(
+            shFx,
+            12,
+            (fr) => fxBase(fr) && String(fr[11] || '').trim() === pNotes,
+            fxBase
+          );
+        }
+
+        SpreadsheetApp.flush();
+        invalidateAppCache_();
+        return { ok: true, deletedId: pId, freshData: getDashboardAndAppData({}) };
+      }
+    }
+    return { ok: false, error: 'رقم الحركة غير موجود في سجل الأشخاص.' };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /**

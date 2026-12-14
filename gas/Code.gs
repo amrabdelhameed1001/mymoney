@@ -50,6 +50,7 @@ function doPost(e) {
       apiLookupRate: () => apiLookupRate(args[0], args[1]),
       apiSaveTransactions: () => apiSaveTransactions(args[0]),
       apiDeleteTransaction: () => apiDeleteTransaction(args[0]),
+      apiDeletePersonEntry: () => apiDeletePersonEntry(args[0]),
       apiSettlePerson: () => apiSettlePerson(args[0], args[1]),
       apiSetGeminiKey: () => apiSetGeminiKey(args[0]),
       apiBackfillRates: () => apiBackfillRates(),
@@ -105,6 +106,10 @@ function openMainAppSidebar() {
   SpreadsheetApp.getUi().showSidebar(html);
 }
 
+function onEdit() {
+  invalidateAppCache_();
+}
+
 function menuSetWebToken() {
   const ui = SpreadsheetApp.getUi();
   const cur = getWebApiToken_();
@@ -150,6 +155,10 @@ function apiSaveTransactions(items) {
 
 function apiDeleteTransaction(txId) {
   return deleteTransactionById(txId);
+}
+
+function apiDeletePersonEntry(pId) {
+  return deletePersonEntryById(pId);
 }
 
 function apiSettlePerson(personName, note) {
