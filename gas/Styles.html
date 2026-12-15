@@ -623,4 +623,32 @@
     border-radius: 12px;
     box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
   }
+
+  /* Offline banner & network indicator */
+  .net-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    background: rgba(255, 255, 255, 0.16);
+    color: #fff;
+    margin-right: 6px;
+  }
+  .net-pill.offline {
+    background: #f59e0b;
+    color: #0f172a;
+  }
+  .offline-banner {
+    display: none;
+    background: #fffbeb;
+    border: 1px solid #fcd34d;
+    border-right: 5px solid #d97706;
+    border-radius: 12px;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+    box-shadow: 0 2px 10px rgba(217, 119, 6, 0.08);
+  }
 </style>

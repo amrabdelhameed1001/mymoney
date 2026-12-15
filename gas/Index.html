@@ -44,7 +44,7 @@
         <div class="brand">
           <span style="font-size:1.6rem;">💰</span>
           <div>
-            <div class="brand-title">حساباتي الذكية <span id="syncStatusBadge" style="font-size:0.72rem; font-weight:600; opacity:0.9; margin-right:6px;"></span></div>
+            <div class="brand-title">حساباتي الذكية <span id="networkStatusPill" class="net-pill" style="display:none;"></span><span id="syncStatusBadge" style="font-size:0.72rem; font-weight:600; opacity:0.9; margin-right:6px;"></span></div>
             <div class="brand-sub" id="engineSubtitle">إدخال صوتي ذكي • متعدد العملات • يعمل من الموبايل واللابتوب</div>
           </div>
         </div>
@@ -59,6 +59,8 @@
     </header>
 
     <main class="container">
+      <!-- Offline Sync Queue Banner -->
+      <div id="offlineQueueBanner" class="offline-banner"></div>
       <!-- TAB 1: VOICE & SMART ENTRY -->
       <section id="tab-voice" class="tab-panel active">
         <div class="card">

@@ -638,6 +638,34 @@
     border-radius: 12px;
     box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
   }
+
+  /* Offline banner & network indicator */
+  .net-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    background: rgba(255, 255, 255, 0.16);
+    color: #fff;
+    margin-right: 6px;
+  }
+  .net-pill.offline {
+    background: #f59e0b;
+    color: #0f172a;
+  }
+  .offline-banner {
+    display: none;
+    background: #fffbeb;
+    border: 1px solid #fcd34d;
+    border-right: 5px solid #d97706;
+    border-radius: 12px;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+    box-shadow: 0 2px 10px rgba(217, 119, 6, 0.08);
+  }
 </style>
 
 </head>
@@ -673,7 +701,7 @@
         <div class="brand">
           <span style="font-size:1.6rem;">💰</span>
           <div>
-            <div class="brand-title">حساباتي الذكية <span id="syncStatusBadge" style="font-size:0.72rem; font-weight:600; opacity:0.9; margin-right:6px;"></span></div>
+            <div class="brand-title">حساباتي الذكية <span id="networkStatusPill" class="net-pill" style="display:none;"></span><span id="syncStatusBadge" style="font-size:0.72rem; font-weight:600; opacity:0.9; margin-right:6px;"></span></div>
             <div class="brand-sub" id="engineSubtitle">إدخال صوتي ذكي • متعدد العملات • يعمل من الموبايل واللابتوب</div>
           </div>
         </div>
@@ -688,6 +716,8 @@
     </header>
 
     <main class="container">
+      <!-- Offline Sync Queue Banner -->
+      <div id="offlineQueueBanner" class="offline-banner"></div>
       <!-- TAB 1: VOICE & SMART ENTRY -->
       <section id="tab-voice" class="tab-panel active">
         <div class="card">
@@ -2016,10 +2046,13 @@ function shiftDateSafe_(dateStr, deltaDays) {
   let isBlobRecording = false;
   let filterTimer = null;
   let currentReceiptPayload = null;
+  let isFlushingOfflineQueue = false;
 
   const LS_GAS_URL = 'mymoney_gas_url_v1';
   const LS_TOKEN = 'mymoney_web_token_v1';
   const LS_SNAP_CACHE = 'mymoney_cached_snap_v2';
+  const LS_OFFLINE_QUEUE = 'mymoney_offline_queue_v1';
+  const LS_OFFLINE_MEDIA = 'mymoney_offline_media_v1';
 
   const CURRENCY_LABELS = {
     EGP: 'جنيه (EGP)',
@@ -2101,22 +2134,285 @@ function shiftDateSafe_(dateStr, deltaDays) {
   }
 
   window.addEventListener('DOMContentLoaded', () => {
+    registerOfflineServiceWorker();
+    initOfflineSyncHooks();
     initReceiptDragAndPaste();
     const isGas = isGasEnvironment();
     if (isGas && window.__TRUSTED_HOST__) {
       showMainApp(false);
-      refreshAllData(true);
+      bootAppWithOfflineSync(true);
       return;
     }
 
     const auth = getStoredAuth();
     if (auth.url && auth.token) {
       showMainApp(true);
-      refreshAllData(true);
+      bootAppWithOfflineSync(true);
     } else {
       showAuthGate('');
     }
   });
+
+  function registerOfflineServiceWorker() {
+    if (isGasEnvironment() || !('serviceWorker' in navigator)) return;
+    if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') return;
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+
+  function isDeviceOffline() {
+    return typeof navigator !== 'undefined' && navigator.onLine === false;
+  }
+
+  function isNetworkFailureError(err) {
+    if (isDeviceOffline()) return true;
+    const msg = String((err && err.message) || err || '');
+    return /failed to fetch|networkerror|load failed|offline|network request failed|timed out|abort/i.test(msg);
+  }
+
+  function getOfflineQueue() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(LS_OFFLINE_QUEUE) || '[]');
+      return Array.isArray(arr) ? arr : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveOfflineQueue(list) {
+    try {
+      localStorage.setItem(LS_OFFLINE_QUEUE, JSON.stringify(list || []));
+    } catch (e) {}
+    updateNetworkStatusUI();
+    renderOfflineQueueBanner();
+  }
+
+  function getOfflineMedia() {
+    try {
+      return JSON.parse(localStorage.getItem(LS_OFFLINE_MEDIA) || 'null');
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function saveOfflineMedia(mediaObj) {
+    try {
+      if (!mediaObj) localStorage.removeItem(LS_OFFLINE_MEDIA);
+      else localStorage.setItem(LS_OFFLINE_MEDIA, JSON.stringify(mediaObj));
+    } catch (e) {}
+    renderOfflineQueueBanner();
+  }
+
+  function initOfflineSyncHooks() {
+    updateNetworkStatusUI();
+    renderOfflineQueueBanner();
+    const savedMedia = getOfflineMedia();
+    if (savedMedia && savedMedia.kind === 'receipt' && savedMedia.base64) {
+      currentReceiptPayload = savedMedia;
+      showReceiptPreview(savedMedia);
+    }
+
+    window.addEventListener('online', () => {
+      updateNetworkStatusUI();
+      showToast('🟢 عاد الاتصال بالإنترنت — جاري مزامنة البيانات...', 'success');
+      if (getOfflineQueue().length > 0) {
+        flushOfflineQueue(false);
+      } else {
+        refreshAllData(false);
+      }
+    });
+
+    window.addEventListener('offline', () => {
+      updateNetworkStatusUI();
+      setSyncBadge('🟠 وضع أوفلاين');
+      showToast('🟠 انقطع الإنترنت — يمكنك الإدخال والتحليل المحلي والحفظ في طابور المزامنة', '');
+    });
+  }
+
+  function updateNetworkStatusUI() {
+    const pill = document.getElementById('networkStatusPill');
+    if (!pill) return;
+    const offline = isDeviceOffline();
+    const qLen = getOfflineQueue().length;
+    if (offline) {
+      pill.textContent = qLen > 0 ? `🟠 أوفلاين (${qLen} معلق)` : '🟠 وضع أوفلاين';
+      pill.className = 'net-pill offline';
+      pill.style.display = 'inline-flex';
+    } else if (qLen > 0) {
+      pill.textContent = `🟡 ${qLen} بانتظار المزامنة`;
+      pill.className = 'net-pill';
+      pill.style.display = 'inline-flex';
+    } else {
+      pill.style.display = 'none';
+    }
+  }
+
+  function renderOfflineQueueBanner() {
+    const banner = document.getElementById('offlineQueueBanner');
+    if (!banner) return;
+    const queue = getOfflineQueue();
+    const media = getOfflineMedia();
+    if (queue.length === 0 && !media) {
+      banner.style.display = 'none';
+      banner.innerHTML = '';
+      return;
+    }
+
+    const totalItems = queue.reduce((acc, q) => acc + ((q.drafts && q.drafts.length) || 0), 0);
+    const previewLines = queue.slice(0, 4).map((q) => {
+      const desc = (q.drafts || []).map((d) => `${d.item || 'بند'} (${fmtNum(d.amount)} ${d.currency || 'EGP'})`).join('، ');
+      return `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:0.8rem; padding:4px 0; border-top:1px dashed #fde68a;">
+          <span>• ${esc(desc)}</span>
+          <button class="btn btn-sm btn-outline" style="padding:2px 8px; font-size:0.72rem;" onclick="removeOfflineQueueItem('${esc(q.queueId)}')">✖️ حذف</button>
+        </div>
+      `;
+    }).join('');
+
+    const mediaRow = media
+      ? `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:0.82rem; padding-top:6px; margin-top:6px; border-top:1px solid #fde68a;">
+           <span>${media.kind === 'receipt' ? '🧾 توجد صورة فاتورة محفوظة محلياً بانتظار التحليل عبر Gemini' : '🎙️ يوجد تسجيل صوتي محفوظ محلياً بانتظار التفريغ عبر Gemini'}</span>
+           <div style="display:flex; gap:6px;">
+             <button class="btn btn-sm btn-accent" onclick="retryOfflineMedia()">⚡ تحليل المرفق الآن</button>
+             <button class="btn btn-sm btn-outline" onclick="saveOfflineMedia(null)">🗑️ تجاهل</button>
+           </div>
+         </div>`
+      : '';
+
+    banner.style.display = 'block';
+    banner.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <div>
+          <strong>📤 طابور الحفظ الأوفلاين:</strong>
+          ${queue.length > 0
+            ? `<span>يوجد <strong>${queue.length}</strong> عملية (${totalItems} بند) محفوظة على هذا الجهاز بانتظار الرفع إلى Google Sheet.</span>`
+            : '<span>لا توجد معاملات نصية معلقة.</span>'}
+        </div>
+        ${queue.length > 0 ? `
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button id="btnFlushQueue" class="btn btn-sm btn-success" onclick="flushOfflineQueue(true)">🚀 مزامنة ورفع للشيت الآن</button>
+            <button class="btn btn-sm btn-outline" onclick="clearAllOfflineQueue()">🗑️ مسح الكل</button>
+          </div>
+        ` : ''}
+      </div>
+      ${previewLines}
+      ${mediaRow}
+    `;
+  }
+
+  function removeOfflineQueueItem(queueId) {
+    const next = getOfflineQueue().filter((q) => q.queueId !== queueId);
+    saveOfflineQueue(next);
+    showToast('تمت إزالة العنصر من طابور المزامنة', '');
+  }
+
+  function clearAllOfflineQueue() {
+    if (!confirm('هل تريد حذف كافة المعاملات المعلقة من الطابور المحلي نهائياً؟')) return;
+    saveOfflineQueue([]);
+    showToast('تم تفريغ الطابور المحلي', '');
+  }
+
+  function retryOfflineMedia() {
+    if (isDeviceOffline()) {
+      showToast('🟠 لا يزال الجهاز بدون اتصال بالإنترنت — حاول عند توفر النت', 'error');
+      return;
+    }
+    const media = getOfflineMedia();
+    if (!media) return;
+    if (media.kind === 'receipt') {
+      currentReceiptPayload = media;
+      showReceiptPreview(media);
+      analyzeReceiptPayload(media);
+    } else if (media.kind === 'audio') {
+      sendAudioBase64ToBackend(media.base64, media.mimeType);
+    }
+  }
+
+  function bootAppWithOfflineSync(initPeriod) {
+    const hadCache = hydrateCachedSnapshotIfPresent();
+    if (isDeviceOffline()) {
+      setSyncBadge(hadCache ? '🟠 وضع أوفلاين (نسخة محلية)' : '🟠 وضع أوفلاين');
+      if (!hadCache) {
+        showToast('🟠 وضع أوفلاين: يمكنك الكتابة والتحليل الفوري والحفظ مؤقتاً في الطابور', '');
+      }
+      return;
+    }
+
+    if (getOfflineQueue().length > 0) {
+      setSyncBadge('(🚀 جاري مزامنة الطابور...)');
+      flushOfflineQueue(false).then((synced) => {
+        if (!synced) refreshAllData(initPeriod);
+      });
+    } else {
+      refreshAllData(initPeriod);
+    }
+  }
+
+  function flushOfflineQueue(showPromptIfEmpty) {
+    if (isFlushingOfflineQueue) return Promise.resolve(false);
+    if (isDeviceOffline()) {
+      if (showPromptIfEmpty) showToast('🟠 الجهاز بدون إنترنت حالياً — سترفع تلقائياً عند توفر الاتصال', 'error');
+      return Promise.resolve(false);
+    }
+    const queue = getOfflineQueue();
+    if (queue.length === 0) {
+      if (showPromptIfEmpty) refreshAllData(false);
+      return Promise.resolve(false);
+    }
+
+    isFlushingOfflineQueue = true;
+    const btn = document.getElementById('btnFlushQueue');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ جاري الرفع...';
+    }
+    setSyncBadge('(🚀 جاري رفع المعلق للشيت...)');
+
+    let syncedCount = 0;
+    let lastFreshData = null;
+
+    const runNext = () => {
+      const current = getOfflineQueue();
+      if (current.length === 0) {
+        isFlushingOfflineQueue = false;
+        updateNetworkStatusUI();
+        renderOfflineQueueBanner();
+        setSyncBadge('');
+        const resetP = !APP_STATE.allTransactions || APP_STATE.allTransactions.length === 0;
+        if (lastFreshData) applyServerDataSnapshot(lastFreshData, resetP, false);
+        else refreshAllData(resetP);
+        if (syncedCount > 0) {
+          showToast(`✅ تمت مزامنة ${syncedCount} عملية مع Google Sheet بنجاح!`, 'success');
+        }
+        return Promise.resolve(syncedCount > 0);
+      }
+
+      const item = current[0];
+      return callBackend('apiSaveTransactions', [item.drafts])
+        .then((res) => {
+          if (res && res.ok) {
+            syncedCount++;
+            if (res.freshData) lastFreshData = res.freshData;
+            const remaining = getOfflineQueue().filter((q) => q.queueId !== item.queueId);
+            saveOfflineQueue(remaining);
+            return runNext();
+          }
+          throw new Error((res && res.error) || 'فشل رفع أحد البنود');
+        })
+        .catch((err) => {
+          isFlushingOfflineQueue = false;
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = '🚀 مزامنة ورفع للشيت الآن';
+          }
+          setSyncBadge(isDeviceOffline() ? '🟠 وضع أوفلاين' : '');
+          updateNetworkStatusUI();
+          showToast('تعذر إكمال المزامنة: ' + err.message, 'error');
+          return syncedCount > 0;
+        });
+    };
+
+    return runNext();
+  }
 
   function showAuthGate(errMsg) {
     document.getElementById('mainAppShell').style.display = 'none';
@@ -2274,6 +2570,11 @@ function shiftDateSafe_(dateStr, deltaDays) {
         if (forceRefresh) showToast('✅ تم تحديث البيانات والأسعار من الشيت', 'success');
       })
       .catch((err) => {
+        if (isDeviceOffline() || isNetworkFailureError(err)) {
+          setSyncBadge('🟠 وضع أوفلاين (نسخة محلية)');
+          updateNetworkStatusUI();
+          return;
+        }
         setSyncBadge('');
         if (err.message !== 'UNAUTHORIZED' && err.message !== 'AUTH_REQUIRED') {
           showToast('خطأ في الاتصال: ' + err.message, 'error');
@@ -2598,27 +2899,45 @@ function shiftDateSafe_(dateStr, deltaDays) {
 
   function sendAudioBlobToBackend(blob, mimeType, onDone) {
     const status = document.getElementById('micStatus');
-    status.textContent = '⏳ جاري إرسال الصوت إلى Gemini لتحليله...';
+    status.textContent = '⏳ جاري تجهيز الصوت...';
     const reader = new FileReader();
     reader.onloadend = () => {
       const base64 = reader.result.split(',')[1];
-      callBackend('apiParseAudioBlob', [base64, mimeType])
-        .then((res) => {
-          if (onDone) onDone();
-          if (!res || !res.ok) {
-            status.textContent = '⚠️ ' + (res ? res.error : 'تعذر تحليل الصوت');
-            showToast(res ? res.error : 'تعذر تحليل الصوت', 'error');
-            return;
-          }
-          document.getElementById('voiceInput').value = res.transcript || '';
-          loadDraftsFromParserResult(res);
-        })
-        .catch((err) => {
-          if (onDone) onDone();
-          status.textContent = 'خطأ: ' + err.message;
-        });
+      if (onDone) onDone();
+      sendAudioBase64ToBackend(base64, mimeType);
     };
     reader.readAsDataURL(blob);
+  }
+
+  function sendAudioBase64ToBackend(base64, mimeType) {
+    const status = document.getElementById('micStatus');
+    if (isDeviceOffline()) {
+      saveOfflineMedia({ kind: 'audio', base64: base64, mimeType: mimeType, createdAt: new Date().toISOString() });
+      status.textContent = '🟠 لا يوجد نت الآن — تم حفظ التسجيل الصوتي محلياً لتحليله فور عودة الإنترنت';
+      showToast('🟠 تم حفظ التسجيل الصوتي محلياً بانتظار عودة النت', '');
+      return;
+    }
+    status.textContent = '⏳ جاري إرسال الصوت إلى Gemini لتحليله...';
+    callBackend('apiParseAudioBlob', [base64, mimeType])
+      .then((res) => {
+        if (!res || !res.ok) {
+          status.textContent = '⚠️ ' + (res ? res.error : 'تعذر تحليل الصوت');
+          showToast(res ? res.error : 'تعذر تحليل الصوت', 'error');
+          return;
+        }
+        if (getOfflineMedia() && getOfflineMedia().kind === 'audio') saveOfflineMedia(null);
+        document.getElementById('voiceInput').value = res.transcript || '';
+        loadDraftsFromParserResult(res);
+      })
+      .catch((err) => {
+        if (isNetworkFailureError(err)) {
+          saveOfflineMedia({ kind: 'audio', base64: base64, mimeType: mimeType, createdAt: new Date().toISOString() });
+          status.textContent = '🟠 انقطع الاتصال — تم حفظ التسجيل الصوتي محلياً لإعادة المحاولة لاحقاً';
+          showToast('🟠 تم حفظ التسجيل الصوتي محلياً', '');
+          return;
+        }
+        status.textContent = 'خطأ: ' + err.message;
+      });
   }
 
   // ==============================================================
@@ -2809,6 +3128,13 @@ function shiftDateSafe_(dateStr, deltaDays) {
     const reBtn = document.getElementById('btnReanalyzeReceipt');
     const mode = (document.getElementById('receiptModeSelect') && document.getElementById('receiptModeSelect').value) || 'detailed';
 
+    if (isDeviceOffline()) {
+      saveOfflineMedia(Object.assign({ kind: 'receipt', mode: mode, createdAt: new Date().toISOString() }, payload));
+      status.textContent = '🟠 لا يوجد نت الآن — تم حفظ الفاتورة محلياً، اضغط "🔄 إعادة التحليل" عند عودة الإنترنت';
+      showToast('🟠 لا يوجد نت — الفاتورة محفوظة محلياً بانتظار عودة الإنترنت', '');
+      return;
+    }
+
     status.textContent = '⏳ جاري قراءة وتحليل الفاتورة بالذكاء الاصطناعي (Gemini Vision)...';
     if (reBtn) {
       reBtn.disabled = true;
@@ -2826,6 +3152,7 @@ function shiftDateSafe_(dateStr, deltaDays) {
           showToast(res ? res.error : 'تعذر تحليل صورة الفاتورة', 'error');
           return;
         }
+        if (getOfflineMedia() && getOfflineMedia().kind === 'receipt') saveOfflineMedia(null);
         if (res.transcript) {
           document.getElementById('voiceInput').value = res.transcript;
         }
@@ -2835,6 +3162,12 @@ function shiftDateSafe_(dateStr, deltaDays) {
         if (reBtn) {
           reBtn.disabled = false;
           reBtn.textContent = '🔄 إعادة التحليل';
+        }
+        if (isNetworkFailureError(err)) {
+          saveOfflineMedia(Object.assign({ kind: 'receipt', mode: mode, createdAt: new Date().toISOString() }, payload));
+          status.textContent = '🟠 تعذر الاتصال — تم حفظ الفاتورة محلياً لتحليلها لاحقاً عند توفر النت';
+          showToast('🟠 تم حفظ الفاتورة محلياً بانتظار عودة الإنترنت', '');
+          return;
         }
         status.textContent = 'خطأ: ' + err.message;
         showToast('خطأ في تحليل الفاتورة: ' + err.message, 'error');
@@ -3186,6 +3519,116 @@ function shiftDateSafe_(dateStr, deltaDays) {
       .catch((err) => showToast('خطأ في جلب السعر: ' + err.message, 'error'));
   }
 
+  function enqueueOfflineTransactionBatch(drafts) {
+    const copy = JSON.parse(JSON.stringify(drafts || []));
+    const queue = getOfflineQueue();
+    const queueId = 'Q-' + Date.now();
+    queue.push({
+      queueId: queueId,
+      createdAt: new Date().toISOString(),
+      action: 'apiSaveTransactions',
+      drafts: copy
+    });
+    saveOfflineQueue(queue);
+    applyOptimisticSavedDrafts(copy, queueId);
+    clearVoiceDrafts();
+    showToast(`📦 تم حفظ ${copy.length} بنود محلياً (أوفلاين) — ستُرفع تلقائياً عند عودة النت`, 'success');
+  }
+
+  function applyOptimisticSavedDrafts(drafts, queueId) {
+    if (!APP_STATE.data) APP_STATE.data = { ok: true, transactions: [], peopleSummary: [], peopleEntries: [], wallets: [], fxHistory: [] };
+    const snap = APP_STATE.data;
+    const baseTx = Array.isArray(APP_STATE.allTransactions) ? APP_STATE.allTransactions : [];
+
+    drafts.forEach((raw, idx) => {
+      const dateStr = raw.date || getClientTodayStr_();
+      const amount = Math.abs(Number(raw.amount) || 0);
+      const currency = raw.currency || 'EGP';
+      const rate = Number(raw.rate) || 1;
+      const egpVal = Math.round(amount * rate * 100) / 100;
+      const txId = `LOCAL-${queueId}-${idx + 1}`;
+      const newTx = {
+        id: txId,
+        date: dateStr,
+        type: raw.type || 'مصروف',
+        item: (raw.item || 'بند محلي') + ' ⏳',
+        category: raw.category || 'أخرى',
+        amount: amount,
+        currency: currency,
+        rate: rate,
+        egpValue: egpVal,
+        rateSource: raw.rateSource || 'محلي (أوفلاين)',
+        person: raw.person || '',
+        month: dateStr.slice(0, 7),
+        year: dateStr.slice(0, 4),
+        notes: (raw.notes ? raw.notes + ' | ' : '') + 'محفوظ محلياً بانتظار المزامنة'
+      };
+      baseTx.unshift(newTx);
+      if (Array.isArray(snap.transactions) && snap.transactions !== baseTx) {
+        snap.transactions.unshift(newTx);
+      }
+
+      if (raw.person && (raw.type === 'أشخاص' || raw.linkToPersonDebt)) {
+        const isOwedToMe = String(raw.personDirection || '').indexOf('لي') === 0;
+        const signed = isOwedToMe ? amount : -amount;
+        const pEntry = {
+          id: `LP-${queueId}-${idx + 1}`,
+          date: dateStr,
+          person: raw.person,
+          direction: raw.personDirection || 'له عليّ (أخدت منه / دفع عني)',
+          amount: amount,
+          currency: currency,
+          signedEffect: signed,
+          rate: rate,
+          egpEffect: Math.round(signed * rate * 100) / 100,
+          cycle: 'نشط (معلق ⏳)',
+          notes: raw.item || ''
+        };
+        snap.peopleEntries = snap.peopleEntries || [];
+        snap.peopleEntries.unshift(pEntry);
+
+        snap.peopleSummary = snap.peopleSummary || [];
+        let pObj = snap.peopleSummary.find((x) => x.person === raw.person);
+        if (!pObj) {
+          pObj = {
+            person: raw.person,
+            phone: '',
+            balances: { EGP: 0, USD: 0, SAR: 0, EUR: 0, GOLD_24K: 0, GOLD_21K: 0 },
+            liveEgpEquivalent: 0,
+            activeCount: 0,
+            totalCount: 0,
+            lastDate: dateStr,
+            status: 'خالص'
+          };
+          snap.peopleSummary.push(pObj);
+        }
+        pObj.balances[currency] = (pObj.balances[currency] || 0) + signed;
+        pObj.liveEgpEquivalent = Math.round((pObj.liveEgpEquivalent + signed * rate) * 100) / 100;
+        pObj.activeCount += 1;
+        pObj.totalCount += 1;
+        pObj.status = Math.abs(pObj.liveEgpEquivalent) < 1 ? 'خالص' : pObj.liveEgpEquivalent > 0 ? 'لي عنده' : 'له عندي';
+      }
+
+      if (currency !== 'EGP' || raw.type === 'تغيير عملة' || raw.type === 'ذهب واستثمار') {
+        let delta = amount;
+        if (raw.type === 'مصروف' || raw.type === 'تغيير عملة') delta = -amount;
+        else if (raw.type === 'أشخاص') {
+          delta = String(raw.personDirection || '').indexOf('لي') === 0 ? -amount : amount;
+        }
+        const w = (snap.wallets || []).find((x) => x.currency === currency);
+        if (w) {
+          w.balance = Math.round((w.balance + delta) * 100) / 100;
+          w.egpValue = Math.round(w.balance * (w.liveRate || rate) * 100) / 100;
+          snap.totalPortfolioEgp = Math.round((snap.wallets || []).reduce((acc, ww) => acc + (ww.egpValue || 0), 0) * 100) / 100;
+        }
+      }
+    });
+
+    APP_STATE.allTransactions = baseTx;
+    snap.allTransactions = baseTx;
+    applyServerDataSnapshot(snap, false, false);
+  }
+
   function submitAllDrafts() {
     if (APP_STATE.drafts.length === 0) return;
     const invalid = APP_STATE.drafts.find((d) => !d.amount || d.amount <= 0);
@@ -3193,10 +3636,17 @@ function shiftDateSafe_(dateStr, deltaDays) {
       showToast('تأكد من إدخال مبلغ صحيح أكبر من صفر لكل بند.', 'error');
       return;
     }
+
+    if (isDeviceOffline()) {
+      enqueueOfflineTransactionBatch(APP_STATE.drafts);
+      return;
+    }
+
     const btn = document.getElementById('btnSaveAll');
     btn.disabled = true;
     btn.textContent = '⏳ جاري الحفظ في الشيت...';
-    callBackend('apiSaveTransactions', [APP_STATE.drafts])
+    const pendingSnapshot = JSON.parse(JSON.stringify(APP_STATE.drafts));
+    callBackend('apiSaveTransactions', [pendingSnapshot])
       .then((res) => {
         btn.disabled = false;
         btn.textContent = '✅ اعتماد وحفظ في جوجل شيت';
@@ -3212,6 +3662,10 @@ function shiftDateSafe_(dateStr, deltaDays) {
       .catch((err) => {
         btn.disabled = false;
         btn.textContent = '✅ اعتماد وحفظ في جوجل شيت';
+        if (isNetworkFailureError(err)) {
+          enqueueOfflineTransactionBatch(pendingSnapshot);
+          return;
+        }
         showToast('خطأ في الحفظ: ' + err.message, 'error');
       });
   }
@@ -3327,12 +3781,18 @@ function shiftDateSafe_(dateStr, deltaDays) {
         <td class="ltr">${t.currency === 'EGP' ? '1' : t.rate}</td>
         <td class="ltr"><strong>${fmtNum(t.egpValue)}</strong></td>
         <td>${esc(t.person || '-')}</td>
-        <td><button class="btn btn-sm btn-danger" onclick="deleteTx('${esc(t.id)}')">حذف</button></td>
+        <td>${String(t.id || '').indexOf('LOCAL-') === 0
+          ? '<span class="badge badge-warn">⏳ بانتظار الرفع</span>'
+          : `<button class="btn btn-sm btn-danger" onclick="deleteTx('${esc(t.id)}')">حذف</button>`}</td>
       </tr>
     `).join('') || '<tr><td colspan="10" style="text-align:center;">لا توجد نتائج مطابقة</td></tr>';
   }
 
   function deleteTx(txId) {
+    if (String(txId || '').indexOf('LOCAL-') === 0) {
+      showToast('يمكنك حذف البنود المحلية من شريط الطابور الأوفلاين بالأعلى قبل المزامنة.', '');
+      return;
+    }
     if (!confirm(`هل تريد حذف المعاملة ${txId} نهائياً؟`)) return;
     callBackend('apiDeleteTransaction', [txId])
       .then((res) => {
