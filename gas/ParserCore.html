@@ -336,16 +336,16 @@ function detectIntentAndDirection_(text, person, parentIntent) {
   return { type: 'مصروف', personDirection: '', linkToPersonDebt: false, isDefault: true };
 }
 
-function stripDateHintsForAmountCheck_(seg) {
+function maskDateLiteralsEqualLen_(seg) {
   return String(seg || '')
-    .replace(/\d{4}-\d{2}-\d{2}/g, ' ')
-    .replace(/\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/g, ' ')
-    .replace(/يوم\s*\d{1,2}/g, ' ')
-    .replace(/من\s*\d+\s*(?:يوم|ايام)/g, ' ');
+    .replace(/\d{4}-\d{2}-\d{2}/g, (m) => ' '.repeat(m.length))
+    .replace(/\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/g, (m) => ' '.repeat(m.length))
+    .replace(/يوم\s*\d{1,2}/g, (m) => ' '.repeat(m.length))
+    .replace(/من\s*\d+\s*(?:يوم|ايام)/g, (m) => ' '.repeat(m.length));
 }
 
 function hasStandaloneAmountHint_(seg) {
-  const cleaned = stripDateHintsForAmountCheck_(convertArabicWordsToNumbers_(seg));
+  const cleaned = maskDateLiteralsEqualLen_(convertArabicWordsToNumbers_(seg));
   return /(?:^|[\s\u0628])\d+(?:\.\d+)?(?=\s|$|[^\d\/-])/.test(cleaned);
 }
 
@@ -386,6 +386,101 @@ function splitSegmentByWaw_(segment) {
   return out.length > 0 ? out : [segment];
 }
 
+function stripDateWordsAndPrefixes_(txt) {
+  return maskDateLiteralsEqualLen_(txt)
+    .replace(/(?:^|\s)(?:انا|النهاردة|النهارده|اليوم|اول امبارح|امبارح|امس|من يومين|الاسبوع اللي فات|الاسبوع اللى فات|صرفت|دفعت|اشتريت|جبت|شحنت|اخدت|خدت|اديت|أديت|سددت|سلفت|حولت|جالي|جالى|قبضت|استلمت|اتبرعت|تبرعت|في|فى|من|على|عشان|عشن)(?=\s|$)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function findAmountTokensForSplit_(segment) {
+  const masked = maskDateLiteralsEqualLen_(segment);
+  const re = /(?:^|\s)((?:بحوالي|بمبلغ|بسعر|سعر|تمن|بـ|ب(?=\s*\d))?)\s*(\d+(?:\.\d+)?)\s*(جنيه|جنيها|ج\.م|egp|دولار|usd|\$|ريال|ر\.س|sar|يورو|eur|€|كيلو|كجم|جم|جرام|غرام|لتر|مل|سم|متر|بوصة|علبة|كيس|باكو|زجاجة|ازازة|قطع|قطعة|مرة|مرات|شهور|شهر|ايام|يوم|سنين|سنة)?(?=\s|$|[،.])/gi;
+  const unitOnlyRe = /^(?:كيلو|كجم|جم|جرام|غرام|لتر|مل|سم|متر|بوصة|علبة|كيس|باكو|زجاجة|ازازة|قطع|قطعة|مرة|مرات|شهور|شهر|ايام|يوم|سنين|سنة)$/i;
+
+  const rawTokens = [];
+  let m;
+  while ((m = re.exec(masked)) !== null) {
+    const fullStr = m[0];
+    const leadWsMatch = fullStr.match(/^\s*/);
+    const leadWsLen = leadWsMatch ? leadWsMatch[0].length : 0;
+    const tokenStart = m.index + leadWsLen;
+    const tokenEnd = re.lastIndex;
+    const prefixTok = (m[1] || '').trim();
+    const unitTok = (m[3] || '').trim();
+
+    if (unitTok && unitOnlyRe.test(unitTok)) continue;
+
+    rawTokens.push({
+      start: tokenStart,
+      end: tokenEnd,
+      hasPriceHint: Boolean(prefixTok || unitTok),
+      hasCurrency: Boolean(unitTok)
+    });
+  }
+
+  // Drop bare count numbers immediately before "<noun> <explicitPrice>" (e.g. "اشتريت 2 زبادي ب14 جنيه")
+  const filtered = [];
+  for (let i = 0; i < rawTokens.length; i++) {
+    const curTok = rawTokens[i];
+    const prevEnd = filtered.length > 0 ? filtered[filtered.length - 1].end : 0;
+    const betweenPrev = stripDateWordsAndPrefixes_(segment.slice(prevEnd, curTok.start));
+    const nextTok = i + 1 < rawTokens.length ? rawTokens[i + 1] : null;
+    if (!curTok.hasPriceHint && !betweenPrev && nextTok && nextTok.hasPriceHint) {
+      continue;
+    }
+    filtered.push(curTok);
+  }
+  return filtered;
+}
+
+function splitSegmentByAdjacentAmounts_(segment) {
+  if (/(?:غيرت|بدلت|فكيت|سبيكة|دهب|ذهب)/.test(segment)) {
+    return [segment];
+  }
+  const tokens = findAmountTokensForSplit_(segment);
+  if (tokens.length < 2) {
+    return [segment];
+  }
+
+  const prefixBeforeFirst = stripDateWordsAndPrefixes_(segment.slice(0, tokens[0].start));
+  const slices = [];
+
+  if (prefixBeforeFirst.length > 0) {
+    // Pattern A: "<Item1> <Price1> <Item2> <Price2>..."
+    let startIdx = 0;
+    for (let i = 0; i < tokens.length - 1; i++) {
+      const cutAt = tokens[i].end;
+      const between = stripDateWordsAndPrefixes_(segment.slice(cutAt, tokens[i + 1].start));
+      if (!between) {
+        return [segment];
+      }
+      slices.push(segment.slice(startIdx, cutAt).trim());
+      startIdx = cutAt;
+    }
+    slices.push(segment.slice(startIdx).trim());
+  } else {
+    // Pattern B: "<Verb>? <Price1> <Item1> <Price2> <Item2>..."
+    const tailText = stripDateWordsAndPrefixes_(segment.slice(tokens[tokens.length - 1].end));
+    if (!tailText) {
+      return [segment];
+    }
+    let startIdx = 0;
+    for (let i = 1; i < tokens.length; i++) {
+      const between = stripDateWordsAndPrefixes_(segment.slice(tokens[i - 1].end, tokens[i].start));
+      if (!between) {
+        return [segment];
+      }
+      slices.push(segment.slice(startIdx, tokens[i].start).trim());
+      startIdx = tokens[i].start;
+    }
+    slices.push(segment.slice(startIdx).trim());
+  }
+
+  const valid = slices.filter((s) => s.length > 0 && stripDateWordsAndPrefixes_(s.replace(/\d+(?:\.\d+)?/g, ' ')).length > 0);
+  return valid.length === slices.length && valid.length >= 2 ? valid : [segment];
+}
+
 function splitMultiTransactionClauses_(text) {
   const preConverted = convertArabicWordsToNumbers_(text);
   // First split on explicit commas ("،") only when both sides carry amounts
@@ -405,12 +500,21 @@ function splitMultiTransactionClauses_(text) {
     }
   }
 
-  const finalOut = [];
+  const wawOut = [];
   for (let i = 0; i < commaMerged.length; i++) {
     const subParts = splitSegmentByWaw_(commaMerged[i]);
     for (let j = 0; j < subParts.length; j++) {
       const cleanSeg = subParts[j].trim();
-      if (cleanSeg) finalOut.push(cleanSeg);
+      if (cleanSeg) wawOut.push(cleanSeg);
+    }
+  }
+
+  // Finally split unpunctuated/space-separated multi-item phrases (e.g. "اشتريت زبادي ب7 جنيه ملح ب3 جنيه")
+  const finalOut = [];
+  for (let i = 0; i < wawOut.length; i++) {
+    const adjParts = splitSegmentByAdjacentAmounts_(wawOut[i]);
+    for (let j = 0; j < adjParts.length; j++) {
+      if (adjParts[j]) finalOut.push(adjParts[j]);
     }
   }
   return finalOut.length > 0 ? finalOut : [text];
@@ -453,25 +557,33 @@ function extractAmountAndCurrency_(text, txType) {
     }
   }
 
-  // Standard: find number + optional currency token
-  const numCurRegex = /(\d+(?:\.\d+)?)\s*(جنيه|جنيها|ج\.م|egp|دولار|usd|\$|ريال|ر\.س|sar|يورو|eur|€)?/gi;
+  // Standard: find number + optional currency token (preferring currency token > "ب" price prefix > bare number)
+  const numCurRegex = /(?:^|\s)((?:بحوالي|بمبلغ|بسعر|سعر|تمن|بـ|ب(?=\s*\d))?)\s*(\d+(?:\.\d+)?)\s*(جنيه|جنيها|ج\.م|egp|دولار|usd|\$|ريال|ر\.س|sar|يورو|eur|€)?/gi;
+  let bestPrefixed = null;
   let best = { amount: 0, currency: 'EGP', currencyExplicit: false };
   let match;
   while ((match = numCurRegex.exec(working)) !== null) {
-    const val = Number(match[1]);
+    const val = Number(match[2]);
     if (!val || isNaN(val)) continue;
     // Skip year-like numbers inside ISO dates
     const idx = match.index;
     const around = working.slice(Math.max(0, idx - 2), idx + match[0].length + 2);
     if (/\d{4}-\d{2}/.test(around) || /\/\d/.test(around)) continue;
 
-    const curTok = match[2] ? mapCurrencyToken_(match[2]) : null;
+    const curTok = match[3] ? mapCurrencyToken_(match[3]) : null;
     if (curTok) {
       return { amount: val, currency: curTok, currencyExplicit: true };
+    }
+    const prefixTok = (match[1] || '').trim();
+    if (prefixTok && !bestPrefixed) {
+      bestPrefixed = { amount: val, currency: 'EGP', currencyExplicit: false };
     }
     if (best.amount === 0) {
       best = { amount: val, currency: 'EGP', currencyExplicit: false };
     }
+  }
+  if (bestPrefixed) {
+    best = bestPrefixed;
   }
 
   // Check if currency word appeared later without adjacency (e.g. "بعت 500 شغل بالدولار")

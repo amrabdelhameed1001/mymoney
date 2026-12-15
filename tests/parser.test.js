@@ -254,4 +254,37 @@ test('18. Comma-separated items, spoken single digits ("بسبعة / بتلات�
   assert.strictEqual(r2.items[0].category, 'أوراق وخدمات');
 });
 
+test('19. Unpunctuated multi-item without "و" (Pattern A: "اشتريت زبادي ب7 جنيه ملح ب3 جنيه")', () => {
+  const r = parse('اشتريت زبادي ب7 جنيه ملح ب3 جنيه');
+  assert.strictEqual(r.items.length, 2);
+  assert.strictEqual(r.items[0].item, 'زبادي');
+  assert.strictEqual(r.items[0].amount, 7);
+  assert.strictEqual(r.items[0].category, 'أكل وشرب');
+  assert.strictEqual(r.items[1].item, 'ملح');
+  assert.strictEqual(r.items[1].amount, 3);
+  assert.strictEqual(r.items[1].category, 'أكل وشرب');
+});
+
+test('20. Unpunctuated "<Price> <Item>" & item-count phrases ("2 زبادي ب14 ملح ب3" & "تونة 200 جرام ب50")', () => {
+  const r1 = parse('صرفت 500 فواكه 150 مواصلات الكلية 200 شحن نت إمبارح');
+  assert.strictEqual(r1.items.length, 3);
+  assert.strictEqual(r1.items[0].amount, 500);
+  assert.strictEqual(r1.items[0].category, 'فاكهة');
+  assert.strictEqual(r1.items[0].date, YESTERDAY);
+  assert.strictEqual(r1.items[1].amount, 150);
+  assert.strictEqual(r1.items[1].category, 'مرواح الكلية');
+  assert.strictEqual(r1.items[2].amount, 200);
+  assert.strictEqual(r1.items[2].category, 'نت وفون');
+
+  const r2 = parse('اشتريت 2 زبادي ب14 جنيه ملح ب3 جنيه');
+  assert.strictEqual(r2.items.length, 2);
+  assert.strictEqual(r2.items[0].amount, 14);
+  assert.strictEqual(r2.items[1].amount, 3);
+
+  const r3 = parse('اشتريت علبة تونة 200 جرام ب50 جنيه');
+  assert.strictEqual(r3.items.length, 1);
+  assert.strictEqual(r3.items[0].amount, 50);
+  assert.strictEqual(r3.items[0].category, 'أكل وشرب');
+});
+
 console.log(`\nPassed ${passed} tests.`);
