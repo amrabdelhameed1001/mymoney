@@ -50,6 +50,7 @@ function doPost(e) {
       apiParseReceiptImage: () => apiParseReceiptImage(args[0], args[1], args[2]),
       apiLookupRate: () => apiLookupRate(args[0], args[1]),
       apiSaveTransactions: () => apiSaveTransactions(args[0]),
+      apiUpdateTransaction: () => apiUpdateTransaction(args[0], args[1]),
       apiDeleteTransaction: () => apiDeleteTransaction(args[0]),
       apiDeletePersonEntry: () => apiDeletePersonEntry(args[0]),
       apiSettlePerson: () => apiSettlePerson(args[0], args[1]),
@@ -171,6 +172,10 @@ function apiLookupRate(currency, dateStr) {
 
 function apiSaveTransactions(items) {
   return saveApprovedTransactions(items);
+}
+
+function apiUpdateTransaction(txId, updatedItem) {
+  return updateTransactionById(txId, updatedItem);
 }
 
 function apiDeleteTransaction(txId) {

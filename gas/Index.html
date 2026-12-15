@@ -159,6 +159,7 @@
                   <th>المبلغ الأصلي</th>
                   <th>المقابل بالجنيه</th>
                   <th>الشخص</th>
+                  <th>تعديل</th>
                 </tr>
               </thead>
               <tbody id="quickRecentBody"></tbody>
@@ -541,6 +542,99 @@
       <button class="mnav-btn" onclick="switchTab('wallets', this)"><span class="mnav-icon">💱</span><span>العملات</span></button>
       <button class="mnav-btn" onclick="switchTab('settings', this)"><span class="mnav-icon">⚙️</span><span>إعدادات</span></button>
     </nav>
+  </div>
+
+  <!-- Edit Transaction Modal -->
+  <div id="editTxModal" class="modal-backdrop" onclick="if(event.target===this) closeEditTxModal()">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div style="font-weight:800; font-size:1.05rem; color:var(--primary);">
+          ✏️ تعديل المعاملة <span id="editTxIdBadge" class="badge badge-ok ltr" style="margin-right:6px;"></span>
+        </div>
+        <button class="btn btn-sm btn-outline" onclick="closeEditTxModal()">✖️ إغلاق</button>
+      </div>
+      <div class="grid-3">
+        <div class="field">
+          <label>النوع</label>
+          <select id="editTxType" onchange="onEditTxFieldChange()">
+            <option value="مصروف">مصروف</option>
+            <option value="إيراد">إيراد</option>
+            <option value="أشخاص">أشخاص</option>
+            <option value="تغيير عملة">تغيير عملة</option>
+            <option value="ذهب واستثمار">ذهب واستثمار</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>البيان / اسم الحاجة</label>
+          <input type="text" id="editTxItem" />
+        </div>
+        <div class="field">
+          <label>التصنيف</label>
+          <select id="editTxCategory"></select>
+        </div>
+        <div class="field">
+          <label>المبلغ الأصلي</label>
+          <input type="number" step="any" id="editTxAmount" dir="ltr" oninput="recalcEditTxEgp()" />
+        </div>
+        <div class="field">
+          <label>العملة / الذهب</label>
+          <select id="editTxCurrency" onchange="onEditTxCurrencyOrDateChange()"></select>
+        </div>
+        <div class="field">
+          <label>التاريخ</label>
+          <input type="date" id="editTxDate" dir="ltr" onchange="onEditTxCurrencyOrDateChange()" />
+        </div>
+      </div>
+
+      <div id="editTxFxBox" class="fx-banner" style="display:none; margin-top:10px;">
+        <div>
+          🌐 <strong>سعر الصرف:</strong>
+          <span id="editTxRateSource" style="font-size:0.8rem; color:var(--muted);"></span>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <label style="font-size:0.8rem;">1 <span id="editTxCurCodeSpan"></span> =</label>
+          <input type="number" step="any" id="editTxRate" dir="ltr" style="width:95px; padding:5px; border-radius:7px; border:1px solid #d97706;" oninput="recalcEditTxEgp()" />
+          <span>ج.م ⬅️ المقابل: <strong id="editTxEgpPreview" class="ltr">0 EGP</strong></span>
+          <button type="button" class="btn btn-sm btn-outline" onclick="lookupEditTxRate()">🔄 جلب السعر</button>
+        </div>
+      </div>
+
+      <div class="person-box" style="margin-top:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <label style="font-size:0.84rem; font-weight:700; display:flex; align-items:center; gap:6px; cursor:pointer;">
+            <input type="checkbox" id="editTxLinkPerson" onchange="onEditTxFieldChange()" />
+            <span>👥 ربط بكشف حساب شخص (له / عليه)</span>
+          </label>
+          <label style="font-size:0.82rem; display:flex; align-items:center; gap:5px; cursor:pointer;">
+            <input type="checkbox" id="editTxRememberRule" />
+            <span>🧠 تذكر التصنيف مستقبلاً</span>
+          </label>
+        </div>
+        <div id="editTxPersonFields" class="grid-2" style="display:none; margin-top:8px;">
+          <div class="field">
+            <label>الشخص</label>
+            <select id="editTxPerson"></select>
+          </div>
+          <div class="field">
+            <label>الاتجاه</label>
+            <select id="editTxPersonDir">
+              <option value="له عليّ (أخدت منه / دفع عني)">له عليّ (أخدت منه / دفع عني)</option>
+              <option value="لي عليه (اديت له / دفعت عنه)">لي عليه (اديت له / دفعت عنه)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="field" style="margin-top:10px;">
+        <label>ملاحظات إضافية</label>
+        <input type="text" id="editTxNotes" placeholder="أي تفاصيل..." />
+      </div>
+
+      <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px;">
+        <button class="btn btn-outline" onclick="closeEditTxModal()">إلغاء</button>
+        <button id="btnSubmitEditTx" class="btn btn-success" onclick="submitEditTransaction()">💾 حفظ التعديلات</button>
+      </div>
+    </div>
   </div>
 
   <script>

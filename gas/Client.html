@@ -1657,8 +1657,9 @@
         <td class="ltr">${fmtNum(t.amount)} ${esc(t.currency)}</td>
         <td class="ltr"><strong>${fmtNum(t.egpValue)} EGP</strong></td>
         <td>${esc(t.person || '-')}</td>
+        <td><button class="btn btn-sm btn-outline" onclick="openEditTxModal('${esc(t.id)}')" title="تعديل المعاملة">✏️</button></td>
       </tr>
-    `).join('') || '<tr><td colspan="7" style="text-align:center;">لا توجد معاملات بعد</td></tr>';
+    `).join('') || '<tr><td colspan="8" style="text-align:center;">لا توجد معاملات بعد</td></tr>';
   }
 
   function renderAllViews(res) {
@@ -1754,11 +1755,245 @@
         <td class="ltr">${t.currency === 'EGP' ? '1' : t.rate}</td>
         <td class="ltr"><strong>${fmtNum(t.egpValue)}</strong></td>
         <td>${esc(t.person || '-')}</td>
-        <td>${String(t.id || '').indexOf('LOCAL-') === 0
-          ? '<span class="badge badge-warn">⏳ بانتظار الرفع</span>'
-          : `<button class="btn btn-sm btn-danger" onclick="deleteTx('${esc(t.id)}')">حذف</button>`}</td>
+        <td>
+          <div style="display:flex; gap:5px; align-items:center; flex-wrap:nowrap;">
+            <button class="btn btn-sm btn-outline" onclick="openEditTxModal('${esc(t.id)}')" title="تعديل المعاملة">✏️</button>
+            ${String(t.id || '').indexOf('LOCAL-') === 0
+              ? '<span class="badge badge-warn">⏳</span>'
+              : `<button class="btn btn-sm btn-danger" onclick="deleteTx('${esc(t.id)}')" title="حذف المعاملة">🗑️</button>`}
+          </div>
+        </td>
       </tr>
     `).join('') || '<tr><td colspan="10" style="text-align:center;">لا توجد نتائج مطابقة</td></tr>';
+  }
+
+  let activeEditTxId = null;
+
+  function findTxByIdClient_(txId) {
+    const src = APP_STATE.allTransactions && APP_STATE.allTransactions.length
+      ? APP_STATE.allTransactions
+      : (APP_STATE.data && APP_STATE.data.transactions) || [];
+    return src.find((x) => String(x.id) === String(txId)) || null;
+  }
+
+  function detectLinkedPersonDirection_(tx) {
+    const entries = (APP_STATE.data && APP_STATE.data.peopleEntries) || [];
+    const match = entries.find((e) =>
+      e.person === tx.person &&
+      e.date === tx.date &&
+      Math.abs((Number(e.amount) || 0) - (Number(tx.amount) || 0)) < 0.01 &&
+      e.currency === tx.currency
+    );
+    return match ? match.direction : 'له عليّ (أخدت منه / دفع عني)';
+  }
+
+  function openEditTxModal(txId) {
+    const tx = findTxByIdClient_(txId);
+    if (!tx) {
+      showToast('لم يتم العثور على المعاملة', 'error');
+      return;
+    }
+    activeEditTxId = tx.id;
+    document.getElementById('editTxIdBadge').textContent = tx.id;
+
+    const catSel = document.getElementById('editTxCategory');
+    const cats = APP_STATE.categories.length ? APP_STATE.categories : ['أخرى'];
+    catSel.innerHTML = cats.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+
+    const curSel = document.getElementById('editTxCurrency');
+    curSel.innerHTML = Object.keys(CURRENCY_LABELS).map((c) => `<option value="${c}">${CURRENCY_LABELS[c]}</option>`).join('');
+
+    const pplSel = document.getElementById('editTxPerson');
+    const pplList = Array.from(new Set([...(APP_STATE.peopleList || []), tx.person].filter(Boolean)));
+    pplSel.innerHTML = '<option value="">-- بدون شخص --</option>' +
+      pplList.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('');
+
+    document.getElementById('editTxType').value = tx.type || 'مصروف';
+    document.getElementById('editTxItem').value = String(tx.item || '').replace(/\s*⏳\s*$/, '');
+    catSel.value = cats.indexOf(tx.category) >= 0 ? tx.category : 'أخرى';
+    document.getElementById('editTxAmount').value = tx.amount || 0;
+    curSel.value = CURRENCY_LABELS[tx.currency] ? tx.currency : 'EGP';
+    document.getElementById('editTxDate').value = tx.date || getClientTodayStr_();
+    document.getElementById('editTxRate').value = tx.rate || 1;
+    document.getElementById('editTxRateSource').textContent = tx.rateSource || '';
+    document.getElementById('editTxNotes').value = String(tx.notes || '').replace(/\s*\|\s*محفوظ محلياً بانتظار المزامنة$/, '').replace(/^محفوظ محلياً بانتظار المزامنة$/, '');
+    document.getElementById('editTxRememberRule').checked = false;
+
+    const isLinked = tx.type === 'أشخاص' || Boolean(tx.person && detectLinkedPersonDirection_(tx));
+    document.getElementById('editTxLinkPerson').checked = tx.type === 'أشخاص' || Boolean(tx.person);
+    pplSel.value = tx.person || '';
+    document.getElementById('editTxPersonDir').value = detectLinkedPersonDirection_(tx);
+
+    onEditTxFieldChange();
+    recalcEditTxEgp();
+    document.getElementById('editTxModal').style.display = 'flex';
+  }
+
+  function closeEditTxModal() {
+    activeEditTxId = null;
+    const modal = document.getElementById('editTxModal');
+    if (modal) modal.style.display = 'none';
+  }
+
+  function onEditTxFieldChange() {
+    const txType = document.getElementById('editTxType').value;
+    const cur = document.getElementById('editTxCurrency').value;
+    const linkChk = document.getElementById('editTxLinkPerson');
+    if (txType === 'أشخاص') {
+      linkChk.checked = true;
+      if (!document.getElementById('editTxCategory').value || document.getElementById('editTxCategory').value === 'أخرى') {
+        document.getElementById('editTxCategory').value = 'حسابات أشخاص';
+      }
+    }
+    const showPerson = txType === 'أشخاص' || linkChk.checked;
+    document.getElementById('editTxPersonFields').style.display = showPerson ? 'grid' : 'none';
+    document.getElementById('editTxFxBox').style.display = cur !== 'EGP' ? 'flex' : 'none';
+    document.getElementById('editTxCurCodeSpan').textContent = cur;
+  }
+
+  function recalcEditTxEgp() {
+    const cur = document.getElementById('editTxCurrency').value;
+    const amt = Number(document.getElementById('editTxAmount').value) || 0;
+    const rate = cur === 'EGP' ? 1 : (Number(document.getElementById('editTxRate').value) || 1);
+    if (cur === 'EGP') {
+      document.getElementById('editTxRate').value = 1;
+      document.getElementById('editTxRateSource').textContent = 'ثابت (EGP)';
+    }
+    document.getElementById('editTxFxBox').style.display = cur !== 'EGP' ? 'flex' : 'none';
+    document.getElementById('editTxCurCodeSpan').textContent = cur;
+    document.getElementById('editTxEgpPreview').textContent = `${fmtNum(Math.round(amt * rate * 100) / 100)} EGP`;
+  }
+
+  function onEditTxCurrencyOrDateChange() {
+    recalcEditTxEgp();
+    const cur = document.getElementById('editTxCurrency').value;
+    if (cur !== 'EGP' && !isDeviceOffline()) {
+      lookupEditTxRate();
+    }
+  }
+
+  function lookupEditTxRate() {
+    const cur = document.getElementById('editTxCurrency').value;
+    const dt = document.getElementById('editTxDate').value || getClientTodayStr_();
+    if (cur === 'EGP') {
+      recalcEditTxEgp();
+      return;
+    }
+    if (isDeviceOffline()) {
+      showToast('جلب السعر من الإنترنت غير متاح في وضع الأوفلاين — أدخل السعر يدوياً', '');
+      return;
+    }
+    showToast('جاري البحث عن سعر ' + cur + '...', '');
+    callBackend('apiLookupRate', [cur, dt])
+      .then((res) => {
+        if (res) {
+          document.getElementById('editTxRate').value = res.rate;
+          document.getElementById('editTxRateSource').textContent = res.source;
+          recalcEditTxEgp();
+        }
+      })
+      .catch((err) => showToast('خطأ في جلب السعر: ' + err.message, 'error'));
+  }
+
+  function updateOfflineQueuedTx(txId, payload) {
+    const m = String(txId).match(/^LOCAL-(Q-\d+)-(\d+)$/);
+    if (!m) return false;
+    const queueId = m[1];
+    const itemIdx = Number(m[2]) - 1;
+    const queue = getOfflineQueue();
+    const qEntry = queue.find((q) => q.queueId === queueId);
+    if (!qEntry || !qEntry.drafts || !qEntry.drafts[itemIdx]) return false;
+
+    qEntry.drafts[itemIdx] = Object.assign({}, qEntry.drafts[itemIdx], payload, {
+      egpValue: Math.round((Number(payload.amount) || 0) * (Number(payload.rate) || 1) * 100) / 100
+    });
+    saveOfflineQueue(queue);
+
+    // Refresh local optimistic transaction inside APP_STATE & LS_SNAP_CACHE
+    const tx = findTxByIdClient_(txId);
+    if (tx) {
+      tx.date = payload.date;
+      tx.type = payload.type;
+      tx.item = payload.item + ' ⏳';
+      tx.category = payload.category;
+      tx.amount = Number(payload.amount) || 0;
+      tx.currency = payload.currency;
+      tx.rate = Number(payload.rate) || 1;
+      tx.egpValue = Math.round(tx.amount * tx.rate * 100) / 100;
+      tx.person = payload.person || '';
+      tx.month = payload.date.slice(0, 7);
+      tx.year = payload.date.slice(0, 4);
+      tx.notes = (payload.notes ? payload.notes + ' | ' : '') + 'محفوظ محلياً بانتظار المزامنة';
+    }
+    applyServerDataSnapshot(APP_STATE.data, false, false);
+    return true;
+  }
+
+  function submitEditTransaction() {
+    if (!activeEditTxId) return;
+    const amount = Number(document.getElementById('editTxAmount').value) || 0;
+    if (amount <= 0) {
+      showToast('من فضلك أدخل مبلغاً صحيحاً أكبر من صفر', 'error');
+      return;
+    }
+    const txType = document.getElementById('editTxType').value;
+    const currency = document.getElementById('editTxCurrency').value;
+    const linkPerson = document.getElementById('editTxLinkPerson').checked || txType === 'أشخاص';
+    const person = linkPerson ? document.getElementById('editTxPerson').value : '';
+    const rate = currency === 'EGP' ? 1 : (Number(document.getElementById('editTxRate').value) || 1);
+
+    const payload = {
+      type: txType,
+      item: document.getElementById('editTxItem').value.trim() || 'بند غير محدد',
+      category: document.getElementById('editTxCategory').value || 'أخرى',
+      amount: amount,
+      currency: currency,
+      date: document.getElementById('editTxDate').value || getClientTodayStr_(),
+      rate: rate,
+      rateSource: document.getElementById('editTxRateSource').textContent || 'معدل من المستخدم',
+      person: person,
+      personDirection: linkPerson ? document.getElementById('editTxPersonDir').value : '',
+      linkToPersonDebt: Boolean(linkPerson && person),
+      notes: document.getElementById('editTxNotes').value.trim(),
+      rememberRule: document.getElementById('editTxRememberRule').checked
+    };
+
+    if (String(activeEditTxId).indexOf('LOCAL-') === 0) {
+      if (updateOfflineQueuedTx(activeEditTxId, payload)) {
+        closeEditTxModal();
+        showToast('✅ تم تعديل البند المحلي المعلق بنجاح', 'success');
+      } else {
+        showToast('تعذر العثور على البند في الطابور المحلي', 'error');
+      }
+      return;
+    }
+
+    if (isDeviceOffline()) {
+      showToast('🟠 تعديل المعاملات المحفوظة في الشيت يتطلب اتصالاً بالإنترنت', 'error');
+      return;
+    }
+
+    const btn = document.getElementById('btnSubmitEditTx');
+    btn.disabled = true;
+    btn.textContent = '⏳ جاري الحفظ...';
+    callBackend('apiUpdateTransaction', [activeEditTxId, payload])
+      .then((res) => {
+        btn.disabled = false;
+        btn.textContent = '💾 حفظ التعديلات';
+        if (!res || !res.ok) {
+          showToast((res && res.error) || 'تعذر حفظ التعديلات', 'error');
+          return;
+        }
+        closeEditTxModal();
+        showToast('✅ ' + (res.message || 'تم تحديث المعاملة بنجاح'), 'success');
+        if (res.freshData) applyServerDataSnapshot(res.freshData, false, false);
+        else refreshAllData(false);
+      })
+      .catch((err) => {
+        btn.disabled = false;
+        btn.textContent = '💾 حفظ التعديلات';
+        showToast('خطأ في التعديل: ' + err.message, 'error');
+      });
   }
 
   function deleteTx(txId) {

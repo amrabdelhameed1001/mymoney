@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mymoney-pwa-dc6e2b96aa';
+const CACHE_NAME = 'mymoney-pwa-73128ca8e8';
 const CORE_ASSETS = [
   './',
   './index.html',

@@ -62,6 +62,139 @@ function padId_(prefix, num) {
   return `${prefix}-${String(num).padStart(4, '0')}`;
 }
 
+function resolveTxRateAndSource_(raw, currency, dateStr) {
+  let rate = Number(raw.rate) || 0;
+  let rateSource = String(raw.rateSource || '').trim();
+  if (currency === 'EGP') {
+    return { rate: 1, rateSource: 'ثابت (EGP)' };
+  }
+  if (!rate || rate <= 0) {
+    const fetched = getRateForDate(currency, dateStr);
+    return { rate: fetched.rate, rateSource: fetched.source };
+  }
+  return { rate: rate, rateSource: rateSource || 'معدل من المستخدم' };
+}
+
+function writeTxRowAt_(shTx, rowIdx, txId, d) {
+  shTx.getRange(rowIdx, 1, 1, 14).setValues([[
+    txId,
+    d.dateStr,
+    d.txType,
+    d.itemTitle,
+    d.category,
+    d.amount,
+    d.currency,
+    d.rate,
+    `=IF(F${rowIdx}="","",ROUND(F${rowIdx}*H${rowIdx},2))`,
+    d.rateSource,
+    d.person,
+    `=IF(B${rowIdx}="","",TEXT(B${rowIdx},"yyyy-mm"))`,
+    `=IF(B${rowIdx}="","",YEAR(B${rowIdx}))`,
+    d.notes
+  ]]);
+  shTx.getRange(rowIdx, 2).setNumberFormat('yyyy-mm-dd');
+  shTx.getRange(rowIdx, 6).setNumberFormat('#,##0.##');
+  shTx.getRange(rowIdx, 8).setNumberFormat('#,##0.####');
+  shTx.getRange(rowIdx, 9).setNumberFormat('#,##0.00');
+}
+
+function writePeopleRowAt_(shPpl, rowIdx, pId, d) {
+  shPpl.getRange(rowIdx, 1, 1, 11).setValues([[
+    pId,
+    d.dateStr,
+    d.person,
+    d.direction,
+    d.amount,
+    d.currency,
+    `=IF(E${rowIdx}="","",IF(LEFT(D${rowIdx},2)="لي",E${rowIdx},-E${rowIdx}))`,
+    d.rate,
+    `=IF(G${rowIdx}="","",ROUND(G${rowIdx}*H${rowIdx},2))`,
+    'نشط',
+    d.itemTitle + (d.notes ? ` | ${d.notes}` : '')
+  ]]);
+  shPpl.getRange(rowIdx, 2).setNumberFormat('yyyy-mm-dd');
+  shPpl.getRange(rowIdx, 5).setNumberFormat('#,##0.##');
+  shPpl.getRange(rowIdx, 7).setNumberFormat('#,##0.##');
+  shPpl.getRange(rowIdx, 8).setNumberFormat('#,##0.####');
+  shPpl.getRange(rowIdx, 9).setNumberFormat('#,##0.00');
+}
+
+function computeFxRowMeta_(txType, currency, amount, rate, raw) {
+  let fxOp = 'حركة عملة';
+  let signedAmt = amount;
+  if (txType === 'مصروف') {
+    fxOp = 'مصروف أجنبي';
+    signedAmt = -amount;
+  } else if (txType === 'إيراد') {
+    fxOp = 'دخل أجنبي';
+    signedAmt = amount;
+  } else if (txType === 'تغيير عملة') {
+    fxOp = 'تغيير عملة (فك)';
+    signedAmt = -amount;
+  } else if (txType === 'ذهب واستثمار') {
+    fxOp = 'شراء ذهب';
+    signedAmt = amount;
+  } else if (txType === 'أشخاص') {
+    const isOwedToMe = raw.personDirection === PERSON_DIRECTIONS.OWED_TO_ME;
+    fxOp = isOwedToMe ? 'تسليم لشخص' : 'استلام من شخص';
+    signedAmt = isOwedToMe ? -amount : amount;
+  }
+  const isSwapOrGold = txType === 'تغيير عملة' || txType === 'ذهب واستثمار';
+  return {
+    fxOp: fxOp,
+    signedAmt: signedAmt,
+    counterCur: raw.counterCurrency || (isSwapOrGold ? 'EGP' : ''),
+    counterAmt: raw.counterAmount || (isSwapOrGold ? Math.round(amount * rate * 100) / 100 : '')
+  };
+}
+
+function writeFxRowAt_(shFx, rowIdx, fxId, d, cycleLabel) {
+  shFx.getRange(rowIdx, 1, 1, 12).setValues([[
+    fxId,
+    d.dateStr,
+    d.fxOp,
+    d.currency,
+    d.signedAmt,
+    d.rate,
+    `=IF(E${rowIdx}="","",ROUND(E${rowIdx}*F${rowIdx},2))`,
+    d.rateSource,
+    d.counterCur,
+    d.counterAmt,
+    cycleLabel || 'نشط (بعد 2026-08-23)',
+    d.itemTitle + (d.notes ? ` | ${d.notes}` : '')
+  ]]);
+  shFx.getRange(rowIdx, 2).setNumberFormat('yyyy-mm-dd');
+  shFx.getRange(rowIdx, 5).setNumberFormat('#,##0.##');
+  shFx.getRange(rowIdx, 6).setNumberFormat('#,##0.####');
+  shFx.getRange(rowIdx, 7).setNumberFormat('#,##0.00');
+}
+
+function normalizeIncomingTxItem_(raw) {
+  const dateStr = normalizeDateStr_(raw.date);
+  const txType = TX_TYPES.indexOf(raw.type) >= 0 ? raw.type : 'مصروف';
+  const itemTitle = String(raw.item || '').trim() || 'بند غير محدد';
+  const category = UNIFIED_CATEGORIES.indexOf(raw.category) >= 0 ? raw.category : 'أخرى';
+  const amount = Math.abs(Number(raw.amount) || 0);
+  const currency = CURRENCY_META[raw.currency] ? raw.currency : 'EGP';
+  const person = String(raw.person || '').trim();
+  const notes = String(raw.notes || '').trim();
+  const resolved = resolveTxRateAndSource_(raw, currency, dateStr);
+  return {
+    dateStr: dateStr,
+    txType: txType,
+    itemTitle: itemTitle,
+    category: category,
+    amount: amount,
+    currency: currency,
+    person: person,
+    notes: notes,
+    rate: resolved.rate,
+    rateSource: resolved.rateSource,
+    direction: raw.personDirection === PERSON_DIRECTIONS.OWED_TO_ME ? PERSON_DIRECTIONS.OWED_TO_ME : PERSON_DIRECTIONS.I_OWE,
+    linkToPersonDebt: Boolean(raw.linkToPersonDebt)
+  };
+}
+
 /**
  * حفظ مجموعة معاملات بعد مراجعتها وتعديلها من المستخدم
  * @param {Array<Object>} items
@@ -92,132 +225,32 @@ function saveApprovedTransactions(items) {
     const savedIds = [];
 
     items.forEach((raw) => {
-      const dateStr = normalizeDateStr_(raw.date);
-      const txType = TX_TYPES.indexOf(raw.type) >= 0 ? raw.type : 'مصروف';
-      const itemTitle = String(raw.item || '').trim() || 'بند غير محدد';
-      const category = UNIFIED_CATEGORIES.indexOf(raw.category) >= 0 ? raw.category : 'أخرى';
-      const amount = Math.abs(Number(raw.amount) || 0);
-      const currency = CURRENCY_META[raw.currency] ? raw.currency : 'EGP';
-      const person = String(raw.person || '').trim();
-      const notes = String(raw.notes || '').trim();
-
-      // Resolve rate (prefer edited/custom rate > internet lookup)
-      let rate = Number(raw.rate) || 0;
-      let rateSource = String(raw.rateSource || '').trim();
-      if (currency === 'EGP') {
-        rate = 1;
-        rateSource = 'ثابت (EGP)';
-      } else if (!rate || rate <= 0) {
-        const fetched = getRateForDate(currency, dateStr);
-        rate = fetched.rate;
-        rateSource = fetched.source;
-      } else if (!rateSource) {
-        rateSource = 'معدل من المستخدم';
-      }
-
+      const d = normalizeIncomingTxItem_(raw);
       const txId = padId_('TX', nextTxNum++);
       const newRowIdx = shTx.getLastRow() + 1;
-
-      shTx.getRange(newRowIdx, 1, 1, 14).setValues([[
-        txId,
-        dateStr,
-        txType,
-        itemTitle,
-        category,
-        amount,
-        currency,
-        rate,
-        `=IF(F${newRowIdx}="","",ROUND(F${newRowIdx}*H${newRowIdx},2))`,
-        rateSource,
-        person,
-        `=IF(B${newRowIdx}="","",TEXT(B${newRowIdx},"yyyy-mm"))`,
-        `=IF(B${newRowIdx}="","",YEAR(B${newRowIdx}))`,
-        notes
-      ]]);
-      shTx.getRange(newRowIdx, 2).setNumberFormat('yyyy-mm-dd');
-      shTx.getRange(newRowIdx, 6).setNumberFormat('#,##0.##');
-      shTx.getRange(newRowIdx, 8).setNumberFormat('#,##0.####');
-      shTx.getRange(newRowIdx, 9).setNumberFormat('#,##0.00');
+      writeTxRowAt_(shTx, newRowIdx, txId, d);
       savedIds.push(txId);
 
       // 2) Cross-post to حسابات الأشخاص if applicable
-      if (shPpl && person && (txType === 'أشخاص' || raw.linkToPersonDebt)) {
-        const direction =
-          raw.personDirection === PERSON_DIRECTIONS.OWED_TO_ME
-            ? PERSON_DIRECTIONS.OWED_TO_ME
-            : PERSON_DIRECTIONS.I_OWE;
+      if (shPpl && d.person && (d.txType === 'أشخاص' || d.linkToPersonDebt)) {
         const pId = padId_('P', nextPNum++);
         const pRow = shPpl.getLastRow() + 1;
-        shPpl.getRange(pRow, 1, 1, 11).setValues([[
-          pId,
-          dateStr,
-          person,
-          direction,
-          amount,
-          currency,
-          `=IF(E${pRow}="","",IF(LEFT(D${pRow},2)="لي",E${pRow},-E${pRow}))`,
-          rate,
-          `=IF(G${pRow}="","",ROUND(G${pRow}*H${pRow},2))`,
-          'نشط',
-          itemTitle + (notes ? ` | ${notes}` : '')
-        ]]);
-        shPpl.getRange(pRow, 2).setNumberFormat('yyyy-mm-dd');
-        shPpl.getRange(pRow, 5).setNumberFormat('#,##0.##');
-        shPpl.getRange(pRow, 7).setNumberFormat('#,##0.##');
-        shPpl.getRange(pRow, 8).setNumberFormat('#,##0.####');
-        shPpl.getRange(pRow, 9).setNumberFormat('#,##0.00');
-
-        ensurePersonInSummarySheet_(shPplSum, person);
-        ensurePersonInDirectory_(ss, person, '');
+        writePeopleRowAt_(shPpl, pRow, pId, d);
+        ensurePersonInSummarySheet_(shPplSum, d.person);
+        ensurePersonInDirectory_(ss, d.person, '');
       }
 
       // 3) Cross-post to الأرصدة والعملات for Foreign Currency / Exchange / Gold
-      if (shFx && (currency !== 'EGP' || txType === 'تغيير عملة' || txType === 'ذهب واستثمار')) {
-        let fxOp = 'حركة عملة';
-        let signedAmt = amount;
-        if (txType === 'مصروف') {
-          fxOp = 'مصروف أجنبي';
-          signedAmt = -amount;
-        } else if (txType === 'إيراد') {
-          fxOp = 'دخل أجنبي';
-          signedAmt = amount;
-        } else if (txType === 'تغيير عملة') {
-          fxOp = 'تغيير عملة (فك)';
-          signedAmt = -amount;
-        } else if (txType === 'ذهب واستثمار') {
-          fxOp = 'شراء ذهب';
-          signedAmt = amount;
-        } else if (txType === 'أشخاص') {
-          const isOwedToMe = raw.personDirection === PERSON_DIRECTIONS.OWED_TO_ME;
-          fxOp = isOwedToMe ? 'تسليم لشخص' : 'استلام من شخص';
-          signedAmt = isOwedToMe ? -amount : amount;
-        }
-
+      if (shFx && (d.currency !== 'EGP' || d.txType === 'تغيير عملة' || d.txType === 'ذهب واستثمار')) {
+        const fxMeta = computeFxRowMeta_(d.txType, d.currency, d.amount, d.rate, raw);
         const fxId = padId_('FX', nextFxNum++);
         const fxRow = shFx.getLastRow() + 1;
-        shFx.getRange(fxRow, 1, 1, 12).setValues([[
-          fxId,
-          dateStr,
-          fxOp,
-          currency,
-          signedAmt,
-          rate,
-          `=IF(E${fxRow}="","",ROUND(E${fxRow}*F${fxRow},2))`,
-          rateSource,
-          raw.counterCurrency || (txType === 'تغيير عملة' || txType === 'ذهب واستثمار' ? 'EGP' : ''),
-          raw.counterAmount || (txType === 'تغيير عملة' || txType === 'ذهب واستثمار' ? Math.round(amount * rate * 100) / 100 : ''),
-          'نشط (بعد 2026-08-23)',
-          itemTitle + (notes ? ` | ${notes}` : '')
-        ]]);
-        shFx.getRange(fxRow, 2).setNumberFormat('yyyy-mm-dd');
-        shFx.getRange(fxRow, 5).setNumberFormat('#,##0.##');
-        shFx.getRange(fxRow, 6).setNumberFormat('#,##0.####');
-        shFx.getRange(fxRow, 7).setNumberFormat('#,##0.00');
+        writeFxRowAt_(shFx, fxRow, fxId, Object.assign({}, d, fxMeta), 'نشط (بعد 2026-08-23)');
       }
 
       // 4) Auto-learn new keyword -> category rule if requested
-      if (shRules && raw.rememberRule && itemTitle && category !== 'أخرى') {
-        upsertLearnedRule_(shRules, itemTitle, category, txType, currency, person);
+      if (shRules && raw.rememberRule && d.itemTitle && d.category !== 'أخرى') {
+        upsertLearnedRule_(shRules, d.itemTitle, d.category, d.txType, d.currency, d.person);
       }
     });
 
@@ -715,24 +748,163 @@ function getDashboardAndAppData(filters) {
   };
 }
 
-function deleteMatchingLinkedRow_(sheet, colCount, strictPred, loosePred) {
-  if (!sheet || sheet.getLastRow() < 2) return false;
+function findMatchingRowNumber_(sheet, colCount, strictPred, loosePred) {
+  if (!sheet || sheet.getLastRow() < 2) return -1;
   const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, colCount).getValues();
   for (let i = rows.length - 1; i >= 0; i--) {
-    if (strictPred(rows[i])) {
-      sheet.deleteRow(i + 2);
-      return true;
-    }
+    if (strictPred(rows[i])) return i + 2;
   }
   if (loosePred) {
     for (let i = rows.length - 1; i >= 0; i--) {
-      if (loosePred(rows[i])) {
-        sheet.deleteRow(i + 2);
-        return true;
-      }
+      if (loosePred(rows[i])) return i + 2;
     }
   }
+  return -1;
+}
+
+function deleteMatchingLinkedRow_(sheet, colCount, strictPred, loosePred) {
+  const rowNum = findMatchingRowNumber_(sheet, colCount, strictPred, loosePred);
+  if (rowNum >= 2) {
+    sheet.deleteRow(rowNum);
+    return true;
+  }
   return false;
+}
+
+function findLinkedRowsForTx_(ss, oldMeta) {
+  const shPpl = ss.getSheetByName(SHEET_NAMES.PEOPLE);
+  const shFx = ss.getSheetByName(SHEET_NAMES.WALLETS);
+  let pplRowNum = -1;
+  let fxRowNum = -1;
+
+  if (shPpl && oldMeta.person) {
+    const pplBase = (pr) =>
+      normalizeDateStr_(pr[1]) === oldMeta.dateStr &&
+      String(pr[2] || '').trim() === oldMeta.person &&
+      String(pr[5] || 'EGP').trim() === oldMeta.currency &&
+      Math.abs((Number(pr[4]) || 0) - oldMeta.amount) < 0.01 &&
+      String(pr[9] || 'نشط').trim() === 'نشط';
+    pplRowNum = findMatchingRowNumber_(
+      shPpl,
+      11,
+      (pr) => pplBase(pr) && (String(pr[10] || '').trim() === oldMeta.expectedNotes || (oldMeta.itemTitle && String(pr[10] || '').indexOf(oldMeta.itemTitle) === 0)),
+      oldMeta.txType === 'أشخاص' ? pplBase : null
+    );
+  }
+
+  if (shFx && (oldMeta.currency !== 'EGP' || oldMeta.txType === 'تغيير عملة' || oldMeta.txType === 'ذهب واستثمار')) {
+    const fxBase = (fr) =>
+      String(fr[10] || '').indexOf('نشط') === 0 &&
+      String(fr[2] || '').indexOf('رصيد افتتاحي') !== 0 &&
+      normalizeDateStr_(fr[1]) === oldMeta.dateStr &&
+      String(fr[3] || '').trim() === oldMeta.currency &&
+      Math.abs(Math.abs(Number(fr[4]) || 0) - oldMeta.amount) < 0.01;
+    fxRowNum = findMatchingRowNumber_(
+      shFx,
+      12,
+      (fr) => fxBase(fr) && (String(fr[11] || '').trim() === oldMeta.expectedNotes || (oldMeta.itemTitle && String(fr[11] || '').indexOf(oldMeta.itemTitle) === 0)),
+      fxBase
+    );
+  }
+  return { shPpl: shPpl, pplRowNum: pplRowNum, shFx: shFx, fxRowNum: fxRowNum };
+}
+
+function extractTxRowMeta_(r) {
+  const dateStr = normalizeDateStr_(r[1]);
+  const txType = String(r[2] || '').trim();
+  const itemTitle = String(r[3] || '').trim();
+  const amount = Math.abs(Number(r[5]) || 0);
+  const currency = String(r[6] || 'EGP').trim();
+  const person = String(r[10] || '').trim();
+  const txNotes = String(r[13] || '').trim();
+  return {
+    dateStr: dateStr,
+    txType: txType,
+    itemTitle: itemTitle,
+    amount: amount,
+    currency: currency,
+    person: person,
+    txNotes: txNotes,
+    expectedNotes: itemTitle + (txNotes ? ` | ${txNotes}` : '')
+  };
+}
+
+/**
+ * تعديل معاملة موجودة بواسطة TX-ID مع تحديث القيد المرتبط في حسابات الأشخاص والأرصدة والعملات
+ */
+function updateTransactionById(txId, raw) {
+  if (!raw || !raw.amount || Number(raw.amount) <= 0) {
+    return { ok: false, error: 'من فضلك أدخل مبلغاً صحيحاً أكبر من صفر.' };
+  }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const ss = getTargetSpreadsheet_();
+    const shTx = ss.getSheetByName(SHEET_NAMES.TRANSACTIONS);
+    const shPplSum = ss.getSheetByName(SHEET_NAMES.PEOPLE_SUMMARY);
+    const shRules = ss.getSheetByName(SHEET_NAMES.RULES);
+    if (!shTx || shTx.getLastRow() < 2) return { ok: false, error: 'لم يتم العثور على المعاملة.' };
+
+    const rows = shTx.getRange(2, 1, shTx.getLastRow() - 1, 14).getValues();
+    for (let i = 0; i < rows.length; i++) {
+      if (String(rows[i][0]).trim() === String(txId).trim()) {
+        const txRowNum = i + 2;
+        const oldMeta = extractTxRowMeta_(rows[i]);
+        const linked = findLinkedRowsForTx_(ss, oldMeta);
+        const d = normalizeIncomingTxItem_(raw);
+
+        writeTxRowAt_(shTx, txRowNum, String(rows[i][0]).trim(), d);
+
+        const wantsPpl = Boolean(linked.shPpl && d.person && (d.txType === 'أشخاص' || d.linkToPersonDebt));
+        if (linked.pplRowNum >= 2 && wantsPpl) {
+          const existingPId = String(linked.shPpl.getRange(linked.pplRowNum, 1).getValue() || '').trim() || padId_('P', getNextIdNumber_(linked.shPpl, 'P'));
+          writePeopleRowAt_(linked.shPpl, linked.pplRowNum, existingPId, d);
+          ensurePersonInSummarySheet_(shPplSum, d.person);
+          ensurePersonInDirectory_(ss, d.person, '');
+        } else if (linked.pplRowNum >= 2 && !wantsPpl) {
+          linked.shPpl.deleteRow(linked.pplRowNum);
+        } else if (linked.pplRowNum < 2 && wantsPpl) {
+          const newPId = padId_('P', getNextIdNumber_(linked.shPpl, 'P'));
+          writePeopleRowAt_(linked.shPpl, linked.shPpl.getLastRow() + 1, newPId, d);
+          ensurePersonInSummarySheet_(shPplSum, d.person);
+          ensurePersonInDirectory_(ss, d.person, '');
+        }
+
+        const wantsFx = Boolean(
+          linked.shFx &&
+          (d.currency !== 'EGP' || d.txType === 'تغيير عملة' || d.txType === 'ذهب واستثمار') &&
+          (linked.fxRowNum >= 2 || d.dateStr > '2026-11-26')
+        );
+        const fxMeta = computeFxRowMeta_(d.txType, d.currency, d.amount, d.rate, raw);
+        if (linked.fxRowNum >= 2 && wantsFx) {
+          const existingFxId = String(linked.shFx.getRange(linked.fxRowNum, 1).getValue() || '').trim() || padId_('FX', getNextIdNumber_(linked.shFx, 'FX'));
+          const existingCycle = String(linked.shFx.getRange(linked.fxRowNum, 11).getValue() || 'نشط (بعد 2026-08-23)');
+          writeFxRowAt_(linked.shFx, linked.fxRowNum, existingFxId, Object.assign({}, d, fxMeta), existingCycle);
+        } else if (linked.fxRowNum >= 2 && !wantsFx) {
+          linked.shFx.deleteRow(linked.fxRowNum);
+        } else if (linked.fxRowNum < 2 && wantsFx) {
+          const newFxId = padId_('FX', getNextIdNumber_(linked.shFx, 'FX'));
+          writeFxRowAt_(linked.shFx, linked.shFx.getLastRow() + 1, newFxId, Object.assign({}, d, fxMeta), 'نشط (بعد 2026-08-23)');
+        }
+
+        if (shRules && raw.rememberRule && d.itemTitle && d.category !== 'أخرى') {
+          upsertLearnedRule_(shRules, d.itemTitle, d.category, d.txType, d.currency, d.person);
+        }
+
+        SpreadsheetApp.flush();
+        invalidateAppCache_();
+        return {
+          ok: true,
+          updatedId: txId,
+          message: `تم تحديث المعاملة ${txId} بنجاح ومزامنة الشيت.`,
+          freshData: getDashboardAndAppData({})
+        };
+      }
+    }
+    return { ok: false, error: 'ID المعاملة غير موجود.' };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /**
@@ -748,47 +920,12 @@ function deleteTransactionById(txId) {
     const rows = shTx.getRange(2, 1, shTx.getLastRow() - 1, 14).getValues();
     for (let i = 0; i < rows.length; i++) {
       if (String(rows[i][0]).trim() === String(txId).trim()) {
-        const r = rows[i];
-        const dateStr = normalizeDateStr_(r[1]);
-        const txType = String(r[2] || '').trim();
-        const itemTitle = String(r[3] || '').trim();
-        const amount = Math.abs(Number(r[5]) || 0);
-        const currency = String(r[6] || 'EGP').trim();
-        const person = String(r[10] || '').trim();
-        const txNotes = String(r[13] || '').trim();
-        const expectedLinkedNotes = itemTitle + (txNotes ? ` | ${txNotes}` : '');
+        const oldMeta = extractTxRowMeta_(rows[i]);
+        const linked = findLinkedRowsForTx_(ss, oldMeta);
 
         shTx.deleteRow(i + 2);
-
-        if (person && txType === 'أشخاص') {
-          const shPpl = ss.getSheetByName(SHEET_NAMES.PEOPLE);
-          const pplBase = (pr) =>
-            normalizeDateStr_(pr[1]) === dateStr &&
-            String(pr[2] || '').trim() === person &&
-            String(pr[5] || 'EGP').trim() === currency &&
-            Math.abs((Number(pr[4]) || 0) - amount) < 0.01 &&
-            String(pr[9] || 'نشط').trim() === 'نشط';
-          deleteMatchingLinkedRow_(
-            shPpl,
-            11,
-            (pr) => pplBase(pr) && (String(pr[10] || '').trim() === expectedLinkedNotes || (itemTitle && String(pr[10] || '').indexOf(itemTitle) === 0)),
-            pplBase
-          );
-        }
-
-        if (currency !== 'EGP' || txType === 'تغيير عملة' || txType === 'ذهب واستثمار') {
-          const shFx = ss.getSheetByName(SHEET_NAMES.WALLETS);
-          const fxBase = (fr) =>
-            normalizeDateStr_(fr[1]) === dateStr &&
-            String(fr[3] || '').trim() === currency &&
-            Math.abs(Math.abs(Number(fr[4]) || 0) - amount) < 0.01;
-          deleteMatchingLinkedRow_(
-            shFx,
-            12,
-            (fr) => fxBase(fr) && (String(fr[11] || '').trim() === expectedLinkedNotes || (itemTitle && String(fr[11] || '').indexOf(itemTitle) === 0)),
-            fxBase
-          );
-        }
+        if (linked.pplRowNum >= 2) linked.shPpl.deleteRow(linked.pplRowNum);
+        if (linked.fxRowNum >= 2) linked.shFx.deleteRow(linked.fxRowNum);
 
         SpreadsheetApp.flush();
         invalidateAppCache_();
