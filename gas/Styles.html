@@ -578,4 +578,49 @@
     color: #15803d;
     margin-right: 4px;
   }
+
+  /* Receipt upload & preview */
+  .voice-hero.drag-over {
+    border-color: var(--accent);
+    background: #f0fdfa;
+  }
+  .receipt-preview-box {
+    display: none;
+    margin: 10px auto 12px auto;
+    max-width: 680px;
+    padding: 10px 12px;
+    background: #fff;
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    text-align: right;
+  }
+  .receipt-thumb {
+    width: 62px;
+    height: 62px;
+    object-fit: cover;
+    border-radius: 10px;
+    border: 1px solid #cbd5e1;
+    cursor: zoom-in;
+    flex-shrink: 0;
+  }
+  .receipt-lightbox {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.82);
+    z-index: 999;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  .receipt-lightbox img {
+    max-width: 95vw;
+    max-height: 90vh;
+    border-radius: 12px;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+  }
 </style>

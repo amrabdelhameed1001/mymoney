@@ -67,7 +67,7 @@
             <span style="font-size:0.8rem; color:var(--muted);">التاريخ الافتراضي: <strong id="todayBadge" class="ltr">...</strong></span>
           </div>
 
-          <div class="voice-hero">
+          <div class="voice-hero" id="voiceDropZone">
             <div class="mic-row">
               <button id="btnSpeechMic" class="mic-btn" onclick="toggleSpeechRecognition()" title="التحدث بالميكروفون المباشر">🎙️</button>
               <button id="btnAudioBlob" class="btn btn-outline" onclick="toggleAudioBlobRecording()" title="تسجيل ملف صوتي لـ Gemini">
@@ -77,10 +77,36 @@
                 📎 ملف صوتي (Gemini)
               </label>
               <input id="audioFileCapture" type="file" accept="audio/*" capture style="display:none;" onchange="handleAudioFileUpload(this)" />
+              <label class="btn btn-outline" for="receiptCameraCapture" style="cursor:pointer;" title="تصوير فاتورة أو إيصال بالكاميرا">
+                📷 تصوير فاتورة
+              </label>
+              <input id="receiptCameraCapture" type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleReceiptImageUpload(this)" />
+              <label class="btn btn-outline" for="receiptGalleryCapture" style="cursor:pointer;" title="رفع صورة فاتورة أو لقطة شاشة تحويل">
+                🖼️ رفع فاتورة
+              </label>
+              <input id="receiptGalleryCapture" type="file" accept="image/*" style="display:none;" onchange="handleReceiptImageUpload(this)" />
             </div>
-            <div id="micStatus" class="mic-status">اضغط على الميكروفون وتكلم بحرية (مثال: صرفت 500 جنيه فواكه النهاردة)</div>
+            <div id="micStatus" class="mic-status">اضغط على الميكروفون وتكلم، أو صوّر/ارفع فاتورة أو الصق صورة بـ Ctrl+V (مثال: صرفت 500 جنيه فواكه النهاردة)</div>
 
-            <textarea id="voiceInput" class="voice-textarea" placeholder="هيظهر كلامك هنا فورياً... أو اكتب / استعمل ميكروفون الكيبورد ثم اضغط تحليل"></textarea>
+            <div id="receiptPreviewBox" class="receipt-preview-box">
+              <div style="display:flex; align-items:center; gap:10px;">
+                <img id="receiptPreviewImg" class="receipt-thumb" alt="معاينة الفاتورة" onclick="openReceiptLightbox()" />
+                <div>
+                  <div style="font-weight:700; font-size:0.86rem;">🧾 صورة الفاتورة المرفقة</div>
+                  <div id="receiptMetaInfo" style="font-size:0.75rem; color:var(--muted);"></div>
+                </div>
+              </div>
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <select id="receiptModeSelect" style="padding:6px 8px; border-radius:8px; border:1px solid #cbd5e1; font-family:inherit; font-size:0.8rem;">
+                  <option value="detailed">تفصيل أصناف الفاتورة</option>
+                  <option value="summary">إجمالي الفاتورة (بند واحد)</option>
+                </select>
+                <button id="btnReanalyzeReceipt" class="btn btn-sm btn-accent" onclick="reanalyzeCurrentReceipt()">🔄 إعادة التحليل</button>
+                <button class="btn btn-sm btn-danger" onclick="clearReceiptPreview()" title="إزالة الصورة">✖️</button>
+              </div>
+            </div>
+
+            <textarea id="voiceInput" class="voice-textarea" placeholder="هيظهر كلامك أو ملخص الفاتورة هنا فورياً... أو اكتب / الصق صورة فاتورة (Ctrl+V)"></textarea>
 
             <div style="display:flex; gap:10px; justify-content:center; margin-top:12px; flex-wrap:wrap;">
               <button id="btnAnalyze" class="btn btn-primary" onclick="analyzeCurrentText()">⚡ تحليل فوري وترجمة على الجداول</button>

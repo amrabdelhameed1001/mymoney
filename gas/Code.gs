@@ -47,6 +47,7 @@ function doPost(e) {
       apiGetInitialData: () => apiGetInitialData(args[0]),
       apiParseVoiceText: () => apiParseVoiceText(args[0], args[1]),
       apiParseAudioBlob: () => apiParseAudioBlob(args[0], args[1]),
+      apiParseReceiptImage: () => apiParseReceiptImage(args[0], args[1], args[2]),
       apiLookupRate: () => apiLookupRate(args[0], args[1]),
       apiSaveTransactions: () => apiSaveTransactions(args[0]),
       apiDeleteTransaction: () => apiDeleteTransaction(args[0]),
@@ -158,6 +159,10 @@ function apiParseVoiceText(transcript, options) {
 
 function apiParseAudioBlob(base64Audio, mimeType) {
   return parseAudioBlobWithGemini(base64Audio, mimeType);
+}
+
+function apiParseReceiptImage(base64Image, mimeType, mode) {
+  return parseReceiptImageWithGemini(base64Image, mimeType, mode);
 }
 
 function apiLookupRate(currency, dateStr) {

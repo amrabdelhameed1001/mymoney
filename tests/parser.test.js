@@ -287,4 +287,50 @@ test('20. Unpunctuated "<Price> <Item>" & item-count phrases ("2 زبادي ب14
   assert.strictEqual(r3.items[0].category, 'أكل وشرب');
 });
 
+test('21. Receipt image parser (missing key guard + detailed & summary Gemini Vision modes)', () => {
+  const noKey = sandbox.parseReceiptImageWithGemini('AAAABBBBCCCCDDDD1234', 'image/jpeg', 'detailed', TODAY);
+  assert.strictEqual(noKey.ok, false);
+  assert.ok(noKey.error.includes('Gemini API Key'));
+
+  let capturedModeHint = '';
+  const prevGetKey = sandbox.getGeminiApiKey_;
+  sandbox.getGeminiApiKey_ = () => 'AIzaMockTestKey';
+  sandbox.CacheService = { getScriptCache: () => ({ get: () => '', put: () => {}, remove: () => {} }) };
+  sandbox.UrlFetchApp = {
+    fetch: (url, opts) => {
+      const body = JSON.parse(opts.payload);
+      const textPart = body.contents[0].parts[0].text;
+      const imgPart = body.contents[0].parts[1].inline_data;
+      assert.strictEqual(imgPart.mime_type, 'image/jpeg');
+      assert.strictEqual(imgPart.data, 'AAAABBBBCCCCDDDD1234');
+      capturedModeHint = textPart;
+      const mockOut = textPart.indexOf('بند واحد فقط') >= 0
+        ? { transcript: 'فاتورة فتح الله — 150 جنيه', items: [{ type: 'مصروف', item: 'فتح الله ماركت', category: 'أكل وشرب', amount: 150, currency: 'EGP', date: '2026-12-10', notes: 'زبادي وملح وعصير' }] }
+        : { transcript: 'فاتورة فتح الله', items: [{ type: 'مصروف', item: 'زبادي', category: 'أكل وشرب', amount: 7, currency: 'EGP', date: '2026-12-10', notes: 'فتح الله' }, { type: 'مصروف', item: 'ملح', category: 'أكل وشرب', amount: 3, currency: 'EGP', date: '2026-12-10', notes: 'فتح الله' }] };
+      return {
+        getResponseCode: () => 200,
+        getContentText: () => JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(mockOut) }] } }] })
+      };
+    }
+  };
+
+  try {
+    const detailedRes = sandbox.parseReceiptImageWithGemini('AAAABBBBCCCCDDDD1234', 'image/jpeg; charset=binary', 'detailed', TODAY);
+    assert.strictEqual(detailedRes.ok, true);
+    assert.strictEqual(detailedRes.items.length, 2);
+    assert.strictEqual(detailedRes.items[0].item, 'زبادي');
+    assert.strictEqual(detailedRes.items[0].date, '2026-12-10');
+    assert.strictEqual(detailedRes.items[1].amount, 3);
+    assert.ok(detailedRes.engine.indexOf('Gemini Vision') === 0);
+
+    const summaryRes = sandbox.parseReceiptImageWithGemini('AAAABBBBCCCCDDDD1234', 'image/jpeg', 'summary', TODAY);
+    assert.strictEqual(summaryRes.ok, true);
+    assert.strictEqual(summaryRes.items.length, 1);
+    assert.strictEqual(summaryRes.items[0].amount, 150);
+    assert.ok(capturedModeHint.indexOf('بند واحد فقط') >= 0);
+  } finally {
+    sandbox.getGeminiApiKey_ = prevGetKey;
+  }
+});
+
 console.log(`\nPassed ${passed} tests.`);

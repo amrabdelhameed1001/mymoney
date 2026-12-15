@@ -18,6 +18,7 @@
   let audioChunks = [];
   let isBlobRecording = false;
   let filterTimer = null;
+  let currentReceiptPayload = null;
 
   const LS_GAS_URL = 'mymoney_gas_url_v1';
   const LS_TOKEN = 'mymoney_web_token_v1';
@@ -103,6 +104,7 @@
   }
 
   window.addEventListener('DOMContentLoaded', () => {
+    initReceiptDragAndPaste();
     const isGas = isGasEnvironment();
     if (isGas && window.__TRUSTED_HOST__) {
       showMainApp(false);
@@ -622,6 +624,226 @@
     reader.readAsDataURL(blob);
   }
 
+  // ==============================================================
+  // RECEIPT IMAGE CAPTURE, UPLOAD, COMPRESSION & GEMINI VISION
+  // ==============================================================
+  function initReceiptDragAndPaste() {
+    const zone = document.getElementById('voiceDropZone');
+    if (zone) {
+      zone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        zone.classList.add('drag-over');
+      });
+      zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
+      zone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        zone.classList.remove('drag-over');
+        const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (file && file.type && file.type.indexOf('image/') === 0) {
+          processReceiptFile(file);
+        }
+      });
+    }
+    document.addEventListener('paste', (e) => {
+      const tabVoice = document.getElementById('tab-voice');
+      if (!tabVoice || !tabVoice.classList.contains('active')) return;
+      const items = e.clipboardData && e.clipboardData.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type && items[i].type.indexOf('image/') === 0) {
+          const file = items[i].getAsFile();
+          if (file) {
+            e.preventDefault();
+            processReceiptFile(file);
+            break;
+          }
+        }
+      }
+    });
+  }
+
+  function handleReceiptImageUpload(input) {
+    const file = input && input.files && input.files[0];
+    if (!file) return;
+    processReceiptFile(file, () => { input.value = ''; });
+  }
+
+  function compressReceiptImage(file, maxDim, quality) {
+    const targetDim = maxDim || 1400;
+    const jpgQuality = quality || 0.84;
+    const origKb = Math.max(1, Math.round((file.size || 0) / 1024));
+
+    const drawCanvas = (imgSource, w, h) => {
+      const scale = Math.min(1, targetDim / Math.max(w || 1, h || 1));
+      const dw = Math.max(1, Math.round(w * scale));
+      const dh = Math.max(1, Math.round(h * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = dw;
+      canvas.height = dh;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, dw, dh);
+      ctx.drawImage(imgSource, 0, 0, dw, dh);
+      const dataUrl = canvas.toDataURL('image/jpeg', jpgQuality);
+      const base64 = dataUrl.split(',')[1] || '';
+      const compKb = Math.max(1, Math.round((base64.length * 3) / 4 / 1024));
+      return {
+        base64: base64,
+        mimeType: 'image/jpeg',
+        dataUrl: dataUrl,
+        width: dw,
+        height: dh,
+        origKb: origKb,
+        compKb: compKb
+      };
+    };
+
+    if (typeof createImageBitmap === 'function') {
+      return createImageBitmap(file)
+        .then((bmp) => {
+          const out = drawCanvas(bmp, bmp.width, bmp.height);
+          if (typeof bmp.close === 'function') bmp.close();
+          return out;
+        })
+        .catch(() => compressReceiptViaImgTag(file, drawCanvas, origKb));
+    }
+    return compressReceiptViaImgTag(file, drawCanvas, origKb);
+  }
+
+  function compressReceiptViaImgTag(file, drawCanvas, origKb) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => resolve(drawCanvas(img, img.naturalWidth || img.width, img.naturalHeight || img.height));
+        img.onerror = () => {
+          const dataUrl = String(reader.result || '');
+          const base64 = dataUrl.split(',')[1] || '';
+          if (!base64) {
+            reject(new Error('تعذر قراءة ملف الصورة.'));
+            return;
+          }
+          resolve({
+            base64: base64,
+            mimeType: file.type || 'image/jpeg',
+            dataUrl: dataUrl,
+            width: 0,
+            height: 0,
+            origKb: origKb,
+            compKb: Math.max(1, Math.round((base64.length * 3) / 4 / 1024))
+          });
+        };
+        img.src = reader.result;
+      };
+      reader.onerror = () => reject(new Error('فشل فتح الصورة.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function processReceiptFile(file, onReset) {
+    const status = document.getElementById('micStatus');
+    status.textContent = '⏳ جاري تجهيز وضغط صورة الفاتورة...';
+
+    compressReceiptImage(file, 1400, 0.84)
+      .then((payload) => {
+        if (onReset) onReset();
+        currentReceiptPayload = payload;
+        showReceiptPreview(payload);
+        analyzeReceiptPayload(payload);
+      })
+      .catch((err) => {
+        if (onReset) onReset();
+        status.textContent = '⚠️ ' + err.message;
+        showToast(err.message, 'error');
+      });
+  }
+
+  function showReceiptPreview(payload) {
+    const box = document.getElementById('receiptPreviewBox');
+    const img = document.getElementById('receiptPreviewImg');
+    const meta = document.getElementById('receiptMetaInfo');
+    if (box && img && payload) {
+      img.src = payload.dataUrl;
+      const dims = payload.width && payload.height ? `${payload.width}×${payload.height} • ` : '';
+      meta.textContent = `${dims}${payload.compKb} KB (من ${payload.origKb} KB)`;
+      box.style.display = 'flex';
+    }
+  }
+
+  function clearReceiptPreview() {
+    currentReceiptPayload = null;
+    const box = document.getElementById('receiptPreviewBox');
+    const img = document.getElementById('receiptPreviewImg');
+    if (box) box.style.display = 'none';
+    if (img) img.removeAttribute('src');
+    closeReceiptLightbox();
+  }
+
+  function openReceiptLightbox() {
+    if (!currentReceiptPayload || !currentReceiptPayload.dataUrl) return;
+    let lb = document.getElementById('receiptLightboxModal');
+    if (!lb) {
+      lb = document.createElement('div');
+      lb.id = 'receiptLightboxModal';
+      lb.className = 'receipt-lightbox';
+      lb.onclick = closeReceiptLightbox;
+      lb.innerHTML = '<img id="receiptLightboxImg" alt="صورة الفاتورة" />';
+      document.body.appendChild(lb);
+    }
+    document.getElementById('receiptLightboxImg').src = currentReceiptPayload.dataUrl;
+    lb.style.display = 'flex';
+  }
+
+  function closeReceiptLightbox() {
+    const lb = document.getElementById('receiptLightboxModal');
+    if (lb) lb.style.display = 'none';
+  }
+
+  function reanalyzeCurrentReceipt() {
+    if (!currentReceiptPayload) {
+      showToast('من فضلك ارفع أو صوّر فاتورة أولاً', 'error');
+      return;
+    }
+    analyzeReceiptPayload(currentReceiptPayload);
+  }
+
+  function analyzeReceiptPayload(payload) {
+    const status = document.getElementById('micStatus');
+    const reBtn = document.getElementById('btnReanalyzeReceipt');
+    const mode = (document.getElementById('receiptModeSelect') && document.getElementById('receiptModeSelect').value) || 'detailed';
+
+    status.textContent = '⏳ جاري قراءة وتحليل الفاتورة بالذكاء الاصطناعي (Gemini Vision)...';
+    if (reBtn) {
+      reBtn.disabled = true;
+      reBtn.textContent = '⏳ جاري التحليل...';
+    }
+
+    callBackend('apiParseReceiptImage', [payload.base64, payload.mimeType, mode])
+      .then((res) => {
+        if (reBtn) {
+          reBtn.disabled = false;
+          reBtn.textContent = '🔄 إعادة التحليل';
+        }
+        if (!res || !res.ok) {
+          status.textContent = '⚠️ ' + (res ? res.error : 'تعذر تحليل صورة الفاتورة');
+          showToast(res ? res.error : 'تعذر تحليل صورة الفاتورة', 'error');
+          return;
+        }
+        if (res.transcript) {
+          document.getElementById('voiceInput').value = res.transcript;
+        }
+        loadDraftsFromParserResult(res);
+      })
+      .catch((err) => {
+        if (reBtn) {
+          reBtn.disabled = false;
+          reBtn.textContent = '🔄 إعادة التحليل';
+        }
+        status.textContent = 'خطأ: ' + err.message;
+        showToast('خطأ في تحليل الفاتورة: ' + err.message, 'error');
+      });
+  }
+
   function useSample(txt) {
     document.getElementById('voiceInput').value = txt;
     analyzeCurrentText();
@@ -779,6 +1001,7 @@
 
   function clearVoiceDrafts() {
     document.getElementById('voiceInput').value = '';
+    clearReceiptPreview();
     APP_STATE.drafts = [];
     renderDraftCards();
   }

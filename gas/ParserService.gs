@@ -157,22 +157,24 @@ function callGeminiGenerateContent_(apiKey, payload) {
 }
 
 /**
- * تحليل تسجيل صوتي مباشر (Audio Blob Base64) عبر Gemini Multimodal API
+ * دالة مشتركة لإرسال وسائط متعددة (صوت مسجل أو صورة فاتورة) إلى Gemini Multimodal API
  */
-function parseAudioBlobWithGemini(base64Audio, mimeType, todayOverride) {
+function callGeminiMultimodalParse_(base64Data, cleanMime, instruction, todayOverride, fallbackTranscript, engineTag, missingKeyMsg, errPrefix) {
   const apiKey = typeof getGeminiApiKey_ === 'function' ? getGeminiApiKey_() : '';
   if (!apiKey) {
-    return {
-      ok: false,
-      error: 'ميزة إرسال ملف الصوت المسجل تتطلب إضافة Gemini API Key في الإعدادات، أو استخدم الميكروفون الفوري المجاني.'
-    };
+    return { ok: false, error: missingKeyMsg };
   }
+  if (!base64Data || String(base64Data).length < 16) {
+    return { ok: false, error: 'الملف المرفق فارغ أو غير صالح.' };
+  }
+  if (String(base64Data).length > 8500000) {
+    return { ok: false, error: 'حجم الملف كبير جداً — يرجى اختيار ملف أصغر.' };
+  }
+
   const todayStr = todayOverride || getTodayCairoStrSafe_();
   const learnedRules = typeof loadLearnedRulesSafe_ === 'function' ? loadLearnedRulesSafe_() : [];
-  const prompt = buildGeminiSystemPrompt_(todayStr, learnedRules) +
-    '\nاستمع للتسجيل الصوتي المرفق باللهجة المصرية، استخرج النص المنطوق في حقل "transcript" ثم استخرج المعاملات في مصفوفة "items" بصيغة JSON فقط.';
+  const prompt = buildGeminiSystemPrompt_(todayStr, learnedRules) + '\n' + instruction;
 
-  const cleanMime = String(mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
   const payload = {
     contents: [
       {
@@ -181,7 +183,7 @@ function parseAudioBlobWithGemini(base64Audio, mimeType, todayOverride) {
           {
             inline_data: {
               mime_type: cleanMime,
-              data: base64Audio
+              data: base64Data
             }
           }
         ]
@@ -196,7 +198,7 @@ function parseAudioBlobWithGemini(base64Audio, mimeType, todayOverride) {
   try {
     const apiRes = callGeminiGenerateContent_(apiKey, payload);
     if (!apiRes.ok) {
-      return { ok: false, error: `تعذر تحليل الصوت عبر Gemini (HTTP ${apiRes.code}): ${apiRes.detail || ''}` };
+      return { ok: false, error: `${errPrefix} (HTTP ${apiRes.code}): ${apiRes.detail || ''}` };
     }
     const raw = apiRes.body;
     const txt = raw?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
@@ -204,13 +206,54 @@ function parseAudioBlobWithGemini(base64Audio, mimeType, todayOverride) {
     const items = normalizeGeminiItems_(parsed.items || [], todayStr);
     return enrichDraftItemsWithRates_({
       ok: true,
-      transcript: parsed.transcript || '(تسجيل صوتي)',
-      engine: `Gemini AI (${apiRes.model})`,
+      transcript: parsed.transcript || fallbackTranscript,
+      engine: `${engineTag} (${apiRes.model})`,
       items: items
     });
   } catch (e) {
-    return { ok: false, error: 'حدث خطأ أثناء معالجة الصوت عبر Gemini: ' + e.message };
+    return { ok: false, error: `${errPrefix}: ${e.message}` };
   }
+}
+
+/**
+ * تحليل تسجيل صوتي مباشر (Audio Blob Base64) عبر Gemini Multimodal API
+ */
+function parseAudioBlobWithGemini(base64Audio, mimeType, todayOverride) {
+  const cleanMime = String(mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
+  const instruction =
+    'استمع للتسجيل الصوتي المرفق باللهجة المصرية، استخرج النص المنطوق في حقل "transcript" ثم استخرج المعاملات في مصفوفة "items" بصيغة JSON فقط.';
+  return callGeminiMultimodalParse_(
+    base64Audio,
+    cleanMime,
+    instruction,
+    todayOverride,
+    '(تسجيل صوتي)',
+    'Gemini AI',
+    'ميزة إرسال ملف الصوت المسجل تتطلب إضافة Gemini API Key في الإعدادات، أو استخدم الميكروفون الفوري المجاني.',
+    'تعذر تحليل الصوت عبر Gemini'
+  );
+}
+
+/**
+ * تحليل صورة فاتورة أو إيصال تحويل (Base64) عبر Gemini Vision API
+ */
+function parseReceiptImageWithGemini(base64Image, mimeType, mode, todayOverride) {
+  const cleanMime = String(mimeType || 'image/jpeg').split(';')[0].trim() || 'image/jpeg';
+  const isSummary = String(mode || 'detailed').trim() === 'summary';
+  const instruction = isSummary
+    ? 'اقرأ صورة الفاتورة أو الإيصال أو إيصال التحويل المرفق بدقة (عربي أو إنجليزي): اجمع الإجمالي النهائي المدفوع بعد الخصم والضريبة في بند واحد فقط (1 item) باسم المتجر أو الجهة في حقل "item"، واختصر أبرز المشتريات داخل "notes"، واستخرج التاريخ المطبوع عليها بصيغة YYYY-MM-DD إن وُجد (أو استخدم تاريخ اليوم)، والعملة الفعلية (EGP/SAR/USD/EUR). إذا كان إيصال تحويل لشخص معروف مثل الحاج أو أحمد فضعه كمعاملة أشخاص/مصروف. ضع اسم المتجر والإجمالي في حقل "transcript" وأرجع كائن JSON فقط.'
+    : 'اقرأ صورة الفاتورة أو الإيصال أو إيصال التحويل المرفق بدقة (عربي أو إنجليزي): استخرج التاريخ المطبوع عليها بصيغة YYYY-MM-DD إن وُجد (أو استخدم تاريخ اليوم)، والعملة الفعلية (EGP/SAR/USD/EUR). إذا كانت فاتورة مشتريات بها أصناف واضحة فاستخرج كل صنف كبند مستقل في مصفوفة "items" وصنّفه حسب التصنيفات المعتمدة وضع اسم المتجر في "notes" (مع مراعاة صافي السعر بعد الخصم أو الضريبة بحيث يطابق المدفوع)، وإذا كان إيصال تحويل بنكي/إنستاباي أو محفظة لشخص معروف مثل الحاج أو أحمد فضعه كمعاملة أشخاص/مصروف باسم الشخص. ضع ملخص اسم المتجر والإجمالي في حقل "transcript" وأرجع كائن JSON فقط.';
+
+  return callGeminiMultimodalParse_(
+    base64Image,
+    cleanMime,
+    instruction,
+    todayOverride,
+    '(صورة فاتورة)',
+    'Gemini Vision',
+    'تحليل صور الفواتير يتطلب إضافة Gemini API Key مجاني في الإعدادات.',
+    'تعذر تحليل صورة الفاتورة عبر Gemini'
+  );
 }
 
 function parseWithGeminiText_(text, todayStr, apiKey, learnedRules) {
