@@ -215,4 +215,43 @@ test('15. Attached "ب500" and debt repayment "أحمد رجعلي 500 جنيه"
   assert.strictEqual(r2.items[0].personDirection, sandbox.PERSON_DIRECTIONS.I_OWE);
 });
 
+test('16. Split item + attached price ("اشتريت زبادي ب7 جنيه وملح ب3 جنيه")', () => {
+  const r = parse('اشتريت زبادي ب7 جنيه وملح ب3 جنيه');
+  assert.strictEqual(r.items.length, 2);
+  assert.strictEqual(r.items[0].type, 'مصروف');
+  assert.strictEqual(r.items[0].item, 'زبادي');
+  assert.strictEqual(r.items[0].category, 'أكل وشرب');
+  assert.strictEqual(r.items[0].amount, 7);
+  assert.strictEqual(r.items[1].type, 'مصروف');
+  assert.strictEqual(r.items[1].item, 'ملح');
+  assert.strictEqual(r.items[1].category, 'أكل وشرب');
+  assert.strictEqual(r.items[1].amount, 3);
+});
+
+test('17. Keep single combined item intact ("جبت لب وسوداني ب50 جنيه") & split 3 mixed items', () => {
+  const r1 = parse('جبت لب وسوداني ب50 جنيه');
+  assert.strictEqual(r1.items.length, 1);
+  assert.strictEqual(r1.items[0].amount, 50);
+  assert.strictEqual(r1.items[0].category, 'حلويات وتسالي');
+
+  const r2 = parse('اشتريت بيض ولبن ب100 جنيه وزبادي ب7 جنيه وملح ب3 جنيه');
+  assert.strictEqual(r2.items.length, 3);
+  assert.strictEqual(r2.items[0].amount, 100);
+  assert.strictEqual(r2.items[1].amount, 7);
+  assert.strictEqual(r2.items[2].amount, 3);
+});
+
+test('18. Comma-separated items, spoken single digits ("بسبعة / بتلاتة"), and safe short-word matching', () => {
+  const r1 = parse('جبت زبادي بسبعة جنيه، ملح بتلاتة جنيه');
+  assert.strictEqual(r1.items.length, 2);
+  assert.strictEqual(r1.items[0].amount, 7);
+  assert.strictEqual(r1.items[0].category, 'أكل وشرب');
+  assert.strictEqual(r1.items[1].amount, 3);
+  assert.strictEqual(r1.items[1].category, 'أكل وشرب');
+
+  // "أوراق حكومي" should NOT match "وي" (نت وفون), and "طلب" should NOT match "لب"
+  const r2 = parse('دفعت 200 ورق حكومي');
+  assert.strictEqual(r2.items[0].category, 'أوراق وخدمات');
+});
+
 console.log(`\nPassed ${passed} tests.`);

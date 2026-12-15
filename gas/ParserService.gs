@@ -384,7 +384,8 @@ function normalizeArabicDigitsAndText_(str) {
     .replace(/[أإآ]/g, 'ا')
     .replace(/ة/g, 'ة')
     .replace(/ى/g, 'ي')
-    .replace(/[,،]+/g, ' ')
+    .replace(/(\d),(?=\d{3}(?:\D|$))/g, '$1')
+    .replace(/[\r\n،,]+/g, ' ، ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -522,19 +523,84 @@ function detectIntentAndDirection_(text, person, parentIntent) {
   return { type: 'مصروف', personDirection: '', linkToPersonDebt: false, isDefault: true };
 }
 
-function splitMultiTransactionClauses_(text) {
-  // Never split currency exchange or gold purchase sentences like "غيرت 500 ريال ب 7200 جنيه"
-  if (/(غيرت|بدلت|فكيت|سبيكة|دهب|ذهب)/.test(text)) {
-    return [text];
-  }
-  // Split on " و " followed by a verb or a number (not inside "ألف وخمسمية" or "تفاح وموز")
-  const parts = text.split(/\s+و(?=\s*(?:صرفت|دفعت|اشتريت|جبت|شحنت|اخدت|خدت|اديت|جالي|جالى|\d+))/);
+function stripDateHintsForAmountCheck_(seg) {
+  return String(seg || '')
+    .replace(/\d{4}-\d{2}-\d{2}/g, ' ')
+    .replace(/\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/g, ' ')
+    .replace(/يوم\s*\d{1,2}/g, ' ')
+    .replace(/من\s*\d+\s*(?:يوم|ايام)/g, ' ');
+}
+
+function hasStandaloneAmountHint_(seg) {
+  const cleaned = stripDateHintsForAmountCheck_(convertArabicWordsToNumbers_(seg));
+  return /(?:^|[\s\u0628])\d+(?:\.\d+)?(?=\s|$|[^\d\/-])/.test(cleaned);
+}
+
+function splitSegmentByWaw_(segment) {
   const out = [];
-  for (let i = 0; i < parts.length; i++) {
-    const p = parts[i].trim();
-    if (p) out.push(p);
+  let lastCut = 0;
+  const re = /\s+و/g;
+  let m;
+
+  while ((m = re.exec(segment)) !== null) {
+    const leftSeg = segment.slice(lastCut, m.index).trim();
+    const afterW = m.index + m[0].length;
+    const rightRest = segment.slice(afterW).trim();
+    if (!leftSeg || !rightRest) continue;
+
+    const nextWIdx = rightRest.search(/\s+و/);
+    const rightImmediate = (nextWIdx >= 0 ? rightRest.slice(0, nextWIdx) : rightRest).trim();
+
+    const verbStartRe = /^(?:صرفت|دفعت|اشتريت|جبت|شحنت|اخدت|خدت|اديت|أديت|سددت|سلفت|حولت|جالي|جالى|قبضت|استلمت|اتبرعت|تبرعت)(?=\s|$)/;
+    const isExplicitVerbRight = verbStartRe.test(rightImmediate);
+
+    // Protect currency exchange or gold purchase phrases unless right side clearly begins a separate transaction verb
+    if (/(?:غيرت|بدلت|فكيت|سبيكة|دهب|ذهب)/.test(leftSeg) && !isExplicitVerbRight) {
+      continue;
+    }
+
+    const leftHasAmt = hasStandaloneAmountHint_(leftSeg);
+    const rightHasAmt = hasStandaloneAmountHint_(rightImmediate);
+
+    if ((leftHasAmt && rightHasAmt) || (leftHasAmt && isExplicitVerbRight)) {
+      out.push(leftSeg);
+      lastCut = afterW;
+    }
   }
-  return out.length > 0 ? out : [text];
+
+  const tail = segment.slice(lastCut).trim();
+  if (tail) out.push(tail);
+  return out.length > 0 ? out : [segment];
+}
+
+function splitMultiTransactionClauses_(text) {
+  const preConverted = convertArabicWordsToNumbers_(text);
+  // First split on explicit commas ("،") only when both sides carry amounts
+  const commaParts = preConverted.split(/\s*،\s*/).map((s) => s.trim()).filter(Boolean);
+  const commaMerged = [];
+  for (let i = 0; i < commaParts.length; i++) {
+    const cur = commaParts[i];
+    if (commaMerged.length === 0) {
+      commaMerged.push(cur);
+    } else {
+      const prev = commaMerged[commaMerged.length - 1];
+      if (hasStandaloneAmountHint_(prev) && hasStandaloneAmountHint_(cur)) {
+        commaMerged.push(cur);
+      } else {
+        commaMerged[commaMerged.length - 1] = `${prev} ${cur}`.trim();
+      }
+    }
+  }
+
+  const finalOut = [];
+  for (let i = 0; i < commaMerged.length; i++) {
+    const subParts = splitSegmentByWaw_(commaMerged[i]);
+    for (let j = 0; j < subParts.length; j++) {
+      const cleanSeg = subParts[j].trim();
+      if (cleanSeg) finalOut.push(cleanSeg);
+    }
+  }
+  return finalOut.length > 0 ? finalOut : [text];
 }
 
 function extractAmountAndCurrency_(text, txType) {
@@ -655,26 +721,39 @@ function convertArabicWordsToNumbers_(text) {
     [/تلتمية|تلاتمية|ثلاثمائة|تلتميه/g, ' 300 '],
     [/ميتين|مئتين|متين/g, ' 200 '],
     [/مية ونص|ميه ونص/g, ' 150 '],
-    [/(^|\s)(?:مية|ميه|مائة)(?=\s|$)/g, '$1100 '],
-    [/(^|\s)تسعين(?=\s|$)/g, '$190 '],
-    [/(^|\s)(?:تمانين|ثمانين)(?=\s|$)/g, '$180 '],
-    [/(^|\s)سبعين(?=\s|$)/g, '$170 '],
-    [/(^|\s)ستين(?=\s|$)/g, '$160 '],
-    [/(^|\s)خمسين(?=\s|$)/g, '$150 '],
-    [/(^|\s)اربعين(?=\s|$)/g, '$140 '],
-    [/(^|\s)(?:تلاتين|ثلاثين)(?=\s|$)/g, '$130 '],
-    [/(^|\s)عشرين(?=\s|$)/g, '$120 '],
-    [/(^|\s)(?:خمسطاشر|خمسة عشر)(?=\s|$)/g, '$115 '],
-    [/(^|\s)(?:عشرة|عشره)(?=\s|$)/g, '$110 '],
-    [/(^|\s)(?:خمسة|خمسه)(?=\s|$)/g, '$15 ']
+    [/(^|\s)(ب)?(?:مية|ميه|مائة)(?=\s|$)/g, (_, s, b) => `${s}${b || ''}100 `],
+    [/(^|\s)(ب)?تسعين(?=\s|$)/g, (_, s, b) => `${s}${b || ''}90 `],
+    [/(^|\s)(ب)?(?:تمانين|ثمانين)(?=\s|$)/g, (_, s, b) => `${s}${b || ''}80 `],
+    [/(^|\s)(ب)?سبعين(?=\s|$)/g, (_, s, b) => `${s}${b || ''}70 `],
+    [/(^|\s)(ب)?ستين(?=\s|$)/g, (_, s, b) => `${s}${b || ''}60 `],
+    [/(^|\s)(ب)?خمسين(?=\s|$)/g, (_, s, b) => `${s}${b || ''}50 `],
+    [/(^|\s)(ب)?اربعين(?=\s|$)/g, (_, s, b) => `${s}${b || ''}40 `],
+    [/(^|\s)(ب)?(?:تلاتين|ثلاثين)(?=\s|$)/g, (_, s, b) => `${s}${b || ''}30 `],
+    [/(^|\s)(ب)?عشرين(?=\s|$)/g, (_, s, b) => `${s}${b || ''}20 `],
+    [/(^|\s)(ب)?(?:خمسطاشر|خمسة عشر)(?=\s|$)/g, (_, s, b) => `${s}${b || ''}15 `],
+    [/(^|\s)(ب)?(?:عشرة|عشره)(?=\s|$)/g, (_, s, b) => `${s}${b || ''}10 `],
+    [/(^|\s)(ب)?(?:تسعة|تسعه)(?=\s|$)/g, (_, s, b) => `${s}${b || ''}9 `],
+    [/(^|\s)(ب)?(?:تمانية|ثمانية|تمانيه|ثمانيه)(?=\s|$)/g, (_, s, b) => `${s}${b || ''}8 `],
+    [/(^|\s)(ب)?(?:سبعة|سبعه)(?=\s|$)/g, (_, s, b) => `${s}${b || ''}7 `],
+    [/(^|\s)(ب)?(?:ستة|سته)(?=\s|$)/g, (_, s, b) => `${s}${b || ''}6 `],
+    [/(^|\s)(ب)?(?:خمسة|خمسه)(?=\s|$)/g, (_, s, b) => `${s}${b || ''}5 `],
+    [/(^|\s)(ب)?(?:اربعة|اربعه)(?=\s|$)/g, (_, s, b) => `${s}${b || ''}4 `],
+    [/(^|\s)(ب)?(?:تلاتة|ثلاثة|تلاته|ثلاثه)(?=\s|$)/g, (_, s, b) => `${s}${b || ''}3 `]
   ];
 
   for (let i = 0; i < exactMap.length; i++) {
     out = out.replace(exactMap[i][0], exactMap[i][1]);
   }
 
-  // Handle "200 و 50" or "1000 و 500"
-  out = out.replace(/(\d+)\s+و\s+(\d+)/g, (_, a, b) => String(Number(a) + Number(b)));
+  // Handle valid compound numbers like "200 و 50" or "1000 و 500", without merging separate item prices like "7 و 3"
+  out = out.replace(/(\d+)\s+و\s+(\d+)/g, (full, aStr, bStr) => {
+    const a = Number(aStr);
+    const b = Number(bStr);
+    if ((a >= 1000 && b < 1000) || (a >= 100 && a % 100 === 0 && b < 100) || (a >= 20 && a % 10 === 0 && b < 10)) {
+      return String(a + b);
+    }
+    return full;
+  });
   // Handle "500 ونص" / "10 ونص"
   out = out.replace(/(\d+)\s+ونص(?=\s|$)/g, (_, a) => {
     const n = Number(a);
@@ -707,6 +786,17 @@ function extractCleanItemTitle_(clause, person, txType) {
   return s;
 }
 
+function keywordMatchesText_(hay, rawKw) {
+  const k = normalizeArabicDigitsAndText_(rawKw || '').toLowerCase();
+  if (!k) return false;
+  if (k.length >= 4 || k.indexOf(' ') >= 0) {
+    return hay.indexOf(k) >= 0;
+  }
+  const escKw = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(?:^|\\s)(?:وب|وال|بال|كال|فال|لل|ال|و|ب|ل|ك|ف)?${escKw}(?=\\s|$)`);
+  return re.test(hay);
+}
+
 function classifyItem_(cleanItem, fullClause, txType, person, learnedRules) {
   const hay = `${cleanItem} ${fullClause}`.toLowerCase();
 
@@ -717,7 +807,7 @@ function classifyItem_(cleanItem, fullClause, txType, person, learnedRules) {
     const r = learnedRules[i];
     const kw = normalizeArabicDigitsAndText_(r.keyword || '').toLowerCase();
     if (!kw || kw.length < 2) continue;
-    if (hay.indexOf(kw) >= 0 && kw.length > bestLen) {
+    if (keywordMatchesText_(hay, kw) && kw.length > bestLen) {
       bestRule = r;
       bestLen = kw.length;
     }
@@ -735,8 +825,7 @@ function classifyItem_(cleanItem, fullClause, txType, person, learnedRules) {
   for (let i = 0; i < BUILTIN_KEYWORD_RULES.length; i++) {
     const rule = BUILTIN_KEYWORD_RULES[i];
     for (let j = 0; j < rule.kw.length; j++) {
-      const k = normalizeArabicDigitsAndText_(rule.kw[j]).toLowerCase();
-      if (hay.indexOf(k) >= 0) {
+      if (keywordMatchesText_(hay, rule.kw[j])) {
         return {
           category: rule.cat,
           overrideType: rule.type || null,
