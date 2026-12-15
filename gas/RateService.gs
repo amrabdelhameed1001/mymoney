@@ -359,3 +359,154 @@ function saveRateToSheet_(cur, dateStr, rate, source) {
     }
   } catch (e) {}
 }
+
+// =====================================================================
+// أسعار الصرف اللحظية في البنوك المصرية (الأهلي المصري، بنك مصر، الإسكندرية) + المتوسط
+// =====================================================================
+
+function parseBankLiveCurrencyHtml_(html) {
+  const TARGET_BANKS = [
+    { key: 'nbe', slug: 'national-bank-of-egypt', name: 'البنك الأهلي المصري', order: 1 },
+    { key: 'bm', slug: 'banque-misr', name: 'بنك مصر', order: 2 },
+    { key: 'alex', slug: 'alexbank', name: 'بنك الإسكندرية', order: 3 }
+  ];
+
+  const byKey = {};
+  const trRegex = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+  let trMatch;
+
+  while ((trMatch = trRegex.exec(String(html || ''))) !== null) {
+    const tr = trMatch[1];
+    const low = tr.toLowerCase();
+
+    let target = null;
+    for (let i = 0; i < TARGET_BANKS.length; i++) {
+      if (low.indexOf(TARGET_BANKS[i].slug) >= 0) {
+        target = TARGET_BANKS[i];
+        break;
+      }
+    }
+    if (!target || byKey[target.key]) continue;
+
+    const nums = [];
+    const rateRegex = /<span[^>]*class="[^"]*bankRate[^"]*"[^>]*>\s*([\d.]+)\s*<\/span>/gi;
+    let rm;
+    while ((rm = rateRegex.exec(tr)) !== null) {
+      const n = Number(rm[1]);
+      if (n > 0 && !isNaN(n)) nums.push(n);
+    }
+
+    if (nums.length < 2) {
+      nums.length = 0;
+      const orderRegex = /data-order=["']([\d.]+)["']/gi;
+      let om;
+      while ((om = orderRegex.exec(tr)) !== null) {
+        const n = Number(om[1]);
+        if (n > 0 && !isNaN(n)) nums.push(n);
+      }
+    }
+
+    if (nums.length >= 2) {
+      const statusM = tr.match(/<\/i>\s*([^<]{1,24})\s*<\/span>/i);
+      byKey[target.key] = {
+        key: target.key,
+        name: target.name,
+        buy: nums[0],
+        sell: nums[1],
+        status: statusM ? statusM[1].trim() : 'مباشر'
+      };
+    }
+  }
+
+  return TARGET_BANKS
+    .map((b) => byKey[b.key])
+    .filter(Boolean);
+}
+
+function computeBankAverage_(banks) {
+  if (!banks || banks.length === 0) return null;
+  let sumBuy = 0;
+  let sumSell = 0;
+  for (let i = 0; i < banks.length; i++) {
+    sumBuy += Number(banks[i].buy) || 0;
+    sumSell += Number(banks[i].sell) || 0;
+  }
+  const n = banks.length;
+  return {
+    buy: Math.round((sumBuy / n) * 10000) / 10000,
+    sell: Math.round((sumSell / n) * 10000) / 10000,
+    count: n
+  };
+}
+
+function getEgyptianBankRates(forceRefresh) {
+  const today = getTodayCairoStr_();
+  const cache = CacheService.getScriptCache();
+  const cacheKey = `EG_BANK_RATES_V1_${today}`;
+
+  if (!forceRefresh) {
+    const cached = cache.get(cacheKey);
+    if (cached) {
+      try {
+        return JSON.parse(cached);
+      } catch (e) {}
+    }
+  }
+
+  const usdUrl = 'https://banklive.net/en/exchange-rate-USD-to-EGP-today';
+  const sarUrl = 'https://banklive.net/en/exchange-rate-SAR-to-EGP-today';
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+    Accept: 'text/html,*/*'
+  };
+
+  let usdHtml = '';
+  let sarHtml = '';
+  try {
+    const resps = UrlFetchApp.fetchAll([
+      { url: usdUrl, muteHttpExceptions: true, headers: headers },
+      { url: sarUrl, muteHttpExceptions: true, headers: headers }
+    ]);
+    if (resps[0] && resps[0].getResponseCode() === 200) usdHtml = resps[0].getContentText();
+    if (resps[1] && resps[1].getResponseCode() === 200) sarHtml = resps[1].getContentText();
+  } catch (e) {
+    try {
+      const r1 = UrlFetchApp.fetch(usdUrl, { muteHttpExceptions: true, headers: headers });
+      if (r1.getResponseCode() === 200) usdHtml = r1.getContentText();
+    } catch (e1) {}
+    try {
+      const r2 = UrlFetchApp.fetch(sarUrl, { muteHttpExceptions: true, headers: headers });
+      if (r2.getResponseCode() === 200) sarHtml = r2.getContentText();
+    } catch (e2) {}
+  }
+
+  const usdBanks = parseBankLiveCurrencyHtml_(usdHtml);
+  const sarBanks = parseBankLiveCurrencyHtml_(sarHtml);
+  const ok = usdBanks.length > 0 || sarBanks.length > 0;
+
+  let updatedAt = today;
+  try {
+    updatedAt = Utilities.formatDate(new Date(), 'Africa/Cairo', 'yyyy-MM-dd HH:mm');
+  } catch (e) {}
+
+  const out = {
+    ok: ok,
+    source: 'BankLive (الأهلي ومصر والإسكندرية)',
+    updatedAt: updatedAt,
+    usd: {
+      banks: usdBanks,
+      average: computeBankAverage_(usdBanks)
+    },
+    sar: {
+      banks: sarBanks,
+      average: computeBankAverage_(sarBanks)
+    }
+  };
+
+  if (ok) {
+    try {
+      cache.put(cacheKey, JSON.stringify(out), 1800);
+    } catch (e) {}
+  }
+  return out;
+}

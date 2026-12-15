@@ -232,7 +232,7 @@
       applyDashboardFilters();
       renderPeopleCards(res.peopleSummary || []);
       renderPeopleLedgerTable();
-      renderWalletsView(res.wallets || [], res.totalPortfolioEgp || 0, res.fxHistory || [], res.foreignArchive || null);
+      renderWalletsView(res.wallets || [], res.totalPortfolioEgp || 0, res.fxHistory || [], res.foreignArchive || null, res.bankRates || null);
       renderLearnedRules(res.learnedRules || []);
     } else {
       renderAllViews(res);
@@ -1027,7 +1027,7 @@
     renderDashboardTable(res.transactions || []);
     renderPeopleCards(res.peopleSummary || []);
     renderPeopleLedgerTable();
-    renderWalletsView(res.wallets || [], res.totalPortfolioEgp || 0, res.fxHistory || [], res.foreignArchive || null);
+    renderWalletsView(res.wallets || [], res.totalPortfolioEgp || 0, res.fxHistory || [], res.foreignArchive || null, res.bankRates || null);
     renderLearnedRules(res.learnedRules || []);
   }
 
@@ -1450,7 +1450,150 @@
   // ==============================================================
   let archiveNewestFirst = true;
 
-  function renderWalletsView(wallets, totalEgp, fxHistory, foreignArchive) {
+  const BANK_LOGOS = {
+    nbe: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACMAAAAjCAMAAAApB0NrAAACYVBMVEVHcEwAczb4xiT0nCcAcjYAczYAczYAczYAczYAczb4wiT0mSb4vyX1oCb3uiT0lyf4ySUAczb0myfyfSX4yyT2pibzjyb3sSb3vyTzjib0lCbygCXzkCb1oCcAcjYAcjYAcjUAczYAczbziiYAcjYAczb2qif4zSMAcjbzgibyfSX2rCb3vCTzjibziib1pCb0lCb4xCQAcjYAcjYAcjYAczbyfyX3uiQAczYAczb2pib2ryfziyb30CEAczbziib3tyUAcjYAcjb2sCcAczb2qCb2rCf3sCcAczb0mCf1nyfzhSb3syb0mib3zyL40SH2rif3yiX2rCf3xCT3syf3vCTzjib0nCcAczb3uCX0nCcAczYAcjbyfyb3wCTzhiX4xST0lCb1pCbzhyX3sib3vyTzhyb3uCTzjSb2qyfzkib1nyf2rCf2pybziSb0nCf2pib2qSf2pib1pCb0lSf1oybzjCb0nCf0mSf0mif0mCfzjyb1oSb1nyfzgibzkSb0mSf0lCfzkybzjyb0lifzjibziybziibzkCbzhybzhSYAczb2qCb4vST3uiTzjCb2rib0nSf2pib3tyX1oSb2rSf1oib4wST3sSb2qib0lSb0mSf0lyf4viT2qif3tiX1oyb0nCfzkCbzkibzkybzkSbzjib4vyT4xST3syb1nyb3tSb3uyT4xyT2pCb3tCb1pCb2sCb2qSb4wyT4yCX0myf0mif2rif4ySX4xCTzgib3uCX3sif3sSf4ziL0lCYAcjbziybygibzhib2pSb1nyfziSbzhCbzhybziib0lSdX3WOfAAAAi3RSTlMAAgQuDiL5y7G7vbUK2aFoagSBOtMGECiFy6+7mYFygUIwiQiNNAb9KFgEckLRfoG7hfkK053rgbfbiQarCKHlge/zgb+BgWCZu3ZsgTAYELsYhQYGBs8Y9wa79dEaBhwYGBgCGBgkGBgYz7u7bGw4u7vPz8+7bM/PbIVsz88abGxshRpsGhoaDhoagYGUxgAAAW1JREFUOMvV01NzQ0EUwPGT2rZt27Zt27atG1RJlSK1bVufqvc1t9lOX/N//u2c3TOzAFycUZAwe/baRKLvgxGz0SIYP+x3dgSTiqXxsyeMPdqyGwFMkHBKCMP4OJiI6Kz8wrzinMTsolyEiby/vJq/mZ5ZYj3QChDG3fD0hDJxdMw4W33KRM2S25va3RklT86teCLvI7W5Qd2ij28zly2QhkeEMjE9czg2q6yLNCAmcYCPOldRQL8dT9HUJST8r/38Y4c81kpmEBhTDpUtPUMIEztFcYSohRpoZq70IkzGPNULysi10PW93I8w8dTFMKh+bYO+1fUBDiYJN8mLt75QtdQO3Wu0QQ7GGTdxdxcBUP/WCJ3rX8O48SaxGw3cuNIX/KGU1QSttM8R3OgQtkHSdAID8rglpMzVQcP7Rwd46Elz+Bry+wx1CJ4tgYqX53TU/xEfkwGrtQQIvXYwQRleUUlQM3cDY1VZ4PJ+ABgik/WGyc1nAAAAAElFTkSuQmCC',
+    bm: 'data:image/jpeg;base64,iVBORw0KGgoAAAANSUhEUgAAACMAAAAjCAYAAAAe2bNZAAAEL0lEQVRYhe3X34td1RUH8M86jOPtqMMQdIz3Sh1tRAup1KDW4Agt6JPRhnKngiKYh4JQ+toX/wChr23BNxXJg8x9SH+B4FNjCTZGhOhDK8GUNPcwGaIdx+E6jLdn+bAPbV+cHzetVnDBgXP23met7/qxv2tvvpavgMSVKqgH1RTuSs72+s34SwEzHFQVngnWcADvYR+e7/abZhKd1SQ/1YOqEzyBcaZRMsq0iXHyRD2oOl8YGNyDmeBMhK3gbIStTGcw087vWaYmBDOH1WQeC8FF3ByhSVayzO9ZJq6ZelBN42ncm5wPbs30Jl7sLTVbk+icNDLwDO5t3+9AFeFBTONXkyjcc2SGg+ogloIf4XRSRUnLOsZKvZzAcrffvPs/AVMvV1PCz5Mboxh+PbknuEaqBMnHwRnpQWFWuiT8ortL/tkVmHpQTSe/DNaSN4NXk8ekYxFGyabCNzOR/ia8kum7Eb6DueRnvf7OdbS7rZ2ei8InbwUXcD8ORHgv08VgHKnBO8K1eDbCQnIJo0jP7cbMjmCGg+qhDDcLTTBSPD2kENxfg0vJSBjhBnwgXcRVUVi5Ebr1oHpoJ1vbpqkulP+y9L7wh26/eaMd/36mA0KDW9oC/nuyGcXBFSVtp3AweSS4DU9t1yp2iswiFjJ8hI3/GF9vAdSR/qiQ34Wgk2ktqZKm2282sBF8hIVW3+fK9mDSw9LJ4HLrrXpQ7U/WMjzf6zevCueU6G1gK0KnraFOPaimM61k+f8kHp4cTJgSjmT52iz4rGExSoeGrWQ+i67LCtccE26T7osoqct0RG5PsjtFZq71aAtd6PWbTZzDagtujAsR7pJWs3DQcqZTGTpSVynwk8Ls5GDCeTTBo9j/72HrmKsH1WxQRVpMTgsXo9TKi72l5kyksfBN/BANzk8Oho6ShuOYrwdleUvzDe5rvb49qHG0Xffj4aA6kgXInTgeJboz2xnbNofJhvSDCOelG4QPh8vV5Qj7lPTsU3rRdHIM1+PDYBwF7LS0kYWjDuE3E4MJfit0krkIb2MxCreM2mcVs/gLPg1G0j+FsRL1T4SzwUHpNeH329nbNk3dfnMO10WJwkLmv8js2vaZbw9Yh1qy+4dwFb6h8NKqwi9jXNPqmwxMKy/g8eRwhBU0yU1ZIvNt/ARHkkczfQtDJV1bSh0dxuPCSzsZ2lXXHi5XRyPsR09pfjXubqc/UXbL73B1O/a2QgU3tuBWuv3mxE52dtW1e0vNCaxn2Q2zircfKymqpdMKQ89nGT/crutgfTdA2ONJbzioFvHTSH8Wem2q5iDKQepqaSbDMPie9OvuUvOn3erf87GzXq6mMhyN9ECWa8q+TFMR1pRCnU5ej3Siu7S3G+YVXW/rQXW/9KRwAO8nx3v95tSk+v4bd+055eT3RrffrF2pvq/l/14+A4nonwEvokw6AAAAAElFTkSuQmCC',
+    alex: 'data:image/jpeg;base64,iVBORw0KGgoAAAANSUhEUgAAACMAAAAjCAYAAAAe2bNZAAAByUlEQVRYhe3Wv2sUQRTA8c+EEK4SSaFiIVYqqeQiATsV7P0PhBQ5IgjZIjZWEjBFitNCJEKuFBTLVGIRgiAIahdBBFFQ4w8s5TzCPYusp6B3WZIVrtgvLMu82Zn3XeYxM1RUVJRD6tcRmZcY/y9Jmw7+Kz46YMx4hK+S9dIkmEK9X/8gGZL1kabZsmQiszBIZqSsRGVQyfRjcM3ktDdcwMXYZZLERm3C1VJksIVO332g2PgdKSRTm7CKVY3WftQsT2/2OucnR3AEm5aetX+FI1PDIbxLTd0ieYrXTKN1hfiCjxqtW7nIYbzAG7w1P1mHmHMO7/P4k8jsK0+m0TqGRdKCiFlc0midFK5hH3EWr4nFyJCs4DHO4wRmypPhFLq4LqU7xHehLpnCfUvP14h7pDoO4KhwMzU9wjomiyQpWsCj6Fqe3i7EmZU2MYZREXmdpDbGenMmHQjaaTu+I0O1zwyVTNFl6uTP73ZKnfz9489vImyl1GtLdKLgTxeUiQekp71mSqfxAQ/xLY/exdrIDZ+7c46n5BUEl+11BSLzqZu5vadJ/p5zITJ9T5WhqplKph8DCzgxlV8Vy+LMrmVs31f73lkrKiqGlZ+ln39M9+vu/gAAAABJRU5ErkJggg=='
+  };
+
+  function fmtBankRate(n) {
+    const val = Number(n);
+    if (!val || isNaN(val)) return '-';
+    return val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+  }
+
+  function renderBankCurrencyBox(title, code, curData, walletBalance) {
+    const banks = (curData && curData.banks) || [];
+    const avg = curData && curData.average;
+    if (banks.length === 0) {
+      return `
+        <div class="bank-panel">
+          <div class="bank-panel-head"><span>${title}</span><span class="ltr">${code}</span></div>
+          <div style="color:var(--muted); font-size:0.85rem; padding:12px 0;">تعذر جلب أسعار ${code} من البنوك حالياً — جرب التحديث لاحقاً.</div>
+        </div>
+      `;
+    }
+    const maxBuy = Math.max(...banks.map((b) => b.buy));
+    const minSell = Math.min(...banks.map((b) => b.sell));
+    const allBuyEqual = banks.every((b) => Math.abs(b.buy - maxBuy) < 0.0001);
+    const allSellEqual = banks.every((b) => Math.abs(b.sell - minSell) < 0.0001);
+
+    const rowsHtml = banks.map((b) => {
+      const isBestBuy = !allBuyEqual && Math.abs(b.buy - maxBuy) < 0.0001;
+      const isBestSell = !allSellEqual && Math.abs(b.sell - minSell) < 0.0001;
+      const logoSrc = BANK_LOGOS[b.key] || '';
+      return `
+        <tr>
+          <td>
+            <div class="bank-cell">
+              ${logoSrc ? `<img class="bank-icon" src="${logoSrc}" alt="${esc(b.name)}" />` : '<span class="bank-avg-icon">🏦</span>'}
+              <div>
+                <div>${esc(b.name)}</div>
+                <div style="font-size:0.68rem; font-weight:400; color:var(--muted);">${esc(b.status || '')}</div>
+              </div>
+            </div>
+          </td>
+          <td class="ltr">
+            <strong>${fmtBankRate(b.buy)}</strong>
+            ${isBestBuy ? '<span class="bank-best-pill">أعلى شراء</span>' : ''}
+          </td>
+          <td class="ltr">
+            <strong>${fmtBankRate(b.sell)}</strong>
+            ${isBestSell ? '<span class="bank-best-pill">أقل بيع</span>' : ''}
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    const avgRow = avg ? `
+      <tr class="bank-avg-row">
+        <td>
+          <div class="bank-cell">
+            <span class="bank-avg-icon">📊</span>
+            <span>المتوسط (${avg.count} بنوك)</span>
+          </div>
+        </td>
+        <td class="ltr">${fmtBankRate(avg.buy)}</td>
+        <td class="ltr">${fmtBankRate(avg.sell)}</td>
+      </tr>
+    ` : '';
+
+    const portfolioNote = avg && walletBalance > 0
+      ? `<div style="margin-top:8px; font-size:0.8rem; color:#0f766e; font-weight:700; background:#ecfdf5; padding:6px 10px; border-radius:8px;">
+           💰 قيمة رصيدك (${fmtNum(walletBalance)} ${code}) بمتوسط الشراء: <span class="ltr">${fmtNum(Math.round(walletBalance * avg.buy * 100) / 100)} EGP</span>
+         </div>`
+      : '';
+
+    return `
+      <div class="bank-panel">
+        <div class="bank-panel-head">
+          <span>${title}</span>
+          <span class="badge badge-ok ltr">${code} / EGP</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>البنك</th>
+                <th>شراء (EGP)</th>
+                <th>بيع (EGP)</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+              ${avgRow}
+            </tbody>
+          </table>
+        </div>
+        ${portfolioNote}
+      </div>
+    `;
+  }
+
+  function renderEgyptBanksSection(bankRates, wallets) {
+    const grid = document.getElementById('egyptBanksGrid');
+    const upd = document.getElementById('bankRatesUpdatedAt');
+    const bar = document.getElementById('bankPortfolioCompareBar');
+    if (!grid) return;
+
+    if (!bankRates || (!bankRates.usd && !bankRates.sar)) {
+      if (upd) upd.textContent = '';
+      grid.innerHTML = '<div style="color:var(--muted); padding:10px;">جاري جلب أسعار البنوك المصرية... اضغط تحديث إذا تأخر.</div>';
+      if (bar) bar.innerHTML = '';
+      return;
+    }
+
+    if (upd) {
+      upd.textContent = bankRates.updatedAt ? `آخر تحديث: ${bankRates.updatedAt} (${bankRates.source || 'BankLive'})` : '';
+    }
+
+    const wMap = {};
+    (wallets || []).forEach((w) => { wMap[w.currency] = Number(w.balance) || 0; });
+    const usdBal = wMap.USD || 0;
+    const sarBal = wMap.SAR || 0;
+
+    grid.innerHTML =
+      renderBankCurrencyBox('🇺🇸 الدولار الأمريكي', 'USD', bankRates.usd, usdBal) +
+      renderBankCurrencyBox('🇸🇦 الريال السعودي', 'SAR', bankRates.sar, sarBal);
+
+    if (bar) {
+      const usdAvgBuy = bankRates.usd && bankRates.usd.average ? bankRates.usd.average.buy : 0;
+      const sarAvgBuy = bankRates.sar && bankRates.sar.average ? bankRates.sar.average.buy : 0;
+      const totalCashBankEgp = Math.round(((usdBal * usdAvgBuy) + (sarBal * sarAvgBuy)) * 100) / 100;
+      if ((usdBal > 0 || sarBal > 0) && totalCashBankEgp > 0) {
+        bar.innerHTML = `
+          <div class="inline-panel" style="margin-bottom:0; background:#f0fdfa; border-color:#99f6e4; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <span>🏦 <strong>إجمالي قيمة الدولار والريال بمحفظتك (حسب متوسط شراء البنوك الثلاثة):</strong></span>
+            <strong class="ltr" style="font-size:1.05rem; color:#0f766e;">${fmtNum(totalCashBankEgp)} EGP</strong>
+          </div>
+        `;
+      } else {
+        bar.innerHTML = '';
+      }
+    }
+  }
+
+  function renderWalletsView(wallets, totalEgp, fxHistory, foreignArchive, bankRates) {
     document.getElementById('totalPortfolioVal').textContent = fmtNum(totalEgp) + ' EGP';
     document.getElementById('walletsGrid').innerHTML = wallets.map((w) => `
       <div class="kpi kpi-gold">
@@ -1460,6 +1603,8 @@
         <div style="font-size:0.74rem; color:var(--muted); margin-top:4px;">السعر اليوم: <span class="ltr">${w.liveRate} EGP</span> (${esc(w.rateSource)})</div>
       </div>
     `).join('');
+
+    renderEgyptBanksSection(bankRates, wallets);
 
     document.getElementById('fxHistoryBody').innerHTML = fxHistory.map((fx) => {
       const isAct = String(fx.cycle || '').indexOf('نشط') === 0;

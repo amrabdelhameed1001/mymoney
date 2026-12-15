@@ -349,6 +349,18 @@
           <div id="walletsGrid" class="grid-3"></div>
         </div>
 
+        <div class="card" id="egyptBanksCard">
+          <div class="card-title">
+            <span>🏦 أسعار الدولار والريال في البنوك المصرية (شراء / بيع)</span>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <span id="bankRatesUpdatedAt" style="font-size:0.78rem; color:var(--muted);"></span>
+              <button class="btn btn-sm btn-outline" onclick="refreshAllData(false, true)">🔄 تحديث أسعار البنوك</button>
+            </div>
+          </div>
+          <div id="egyptBanksGrid" class="grid-2"></div>
+          <div id="bankPortfolioCompareBar" style="margin-top:12px;"></div>
+        </div>
+
         <div class="card" id="archiveLastRowCard" style="display:none;">
           <div class="card-title">
             <span>📌 ملخص آخر صف موثق في أرشيف الأجنبي (<span id="archiveLastDateSpan" class="ltr"></span>)</span>

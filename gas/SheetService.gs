@@ -397,6 +397,9 @@ function getRawAppSnapshot_(forceRefresh) {
   ensureAhmedLedgerMigrated_(ss);
   ensureForeignArchiveRebuiltV2_(ss);
   const liveRates = getLivePortfolioRates(Boolean(forceRefresh));
+  const bankRates = typeof getEgyptianBankRates === 'function'
+    ? getEgyptianBankRates(Boolean(forceRefresh))
+    : null;
 
   // 1) Read Transactions
   const shTx = ss.getSheetByName(SHEET_NAMES.TRANSACTIONS);
@@ -591,6 +594,7 @@ function getRawAppSnapshot_(forceRefresh) {
     wallets: wallets,
     totalPortfolioEgp: Math.round(totalPortfolioEgp * 100) / 100,
     fxHistory: sortedFxHistory,
+    bankRates: bankRates,
     foreignArchive: foreignArchive,
     learnedRules: loadLearnedRulesSafe_().slice(0, 100),
     sheetUrls: {
@@ -705,6 +709,7 @@ function getDashboardAndAppData(filters) {
     wallets: snap.wallets,
     totalPortfolioEgp: snap.totalPortfolioEgp,
     fxHistory: snap.fxHistory,
+    bankRates: snap.bankRates,
     foreignArchive: snap.foreignArchive,
     learnedRules: snap.learnedRules
   };
