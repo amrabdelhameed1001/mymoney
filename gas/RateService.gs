@@ -442,7 +442,7 @@ function computeBankAverage_(banks) {
 function getEgyptianBankRates(forceRefresh) {
   const today = getTodayCairoStr_();
   const cache = CacheService.getScriptCache();
-  const cacheKey = `EG_BANK_RATES_V1_${today}`;
+  const cacheKey = `EG_BANK_RATES_V2_${today}`;
 
   if (!forceRefresh) {
     const cached = cache.get(cacheKey);
@@ -453,36 +453,40 @@ function getEgyptianBankRates(forceRefresh) {
     }
   }
 
-  const usdUrl = 'https://banklive.net/en/exchange-rate-USD-to-EGP-today';
-  const sarUrl = 'https://banklive.net/en/exchange-rate-SAR-to-EGP-today';
+  const urls = {
+    usd: 'https://banklive.net/en/exchange-rate-USD-to-EGP-today',
+    sar: 'https://banklive.net/en/exchange-rate-SAR-to-EGP-today',
+    eur: 'https://banklive.net/en/exchange-rate-EUR-to-EGP-today'
+  };
+  const curKeys = Object.keys(urls);
   const headers = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
     Accept: 'text/html,*/*'
   };
 
-  let usdHtml = '';
-  let sarHtml = '';
+  const htmlByCur = {};
   try {
-    const resps = UrlFetchApp.fetchAll([
-      { url: usdUrl, muteHttpExceptions: true, headers: headers },
-      { url: sarUrl, muteHttpExceptions: true, headers: headers }
-    ]);
-    if (resps[0] && resps[0].getResponseCode() === 200) usdHtml = resps[0].getContentText();
-    if (resps[1] && resps[1].getResponseCode() === 200) sarHtml = resps[1].getContentText();
+    const resps = UrlFetchApp.fetchAll(
+      curKeys.map((k) => ({ url: urls[k], muteHttpExceptions: true, headers: headers }))
+    );
+    curKeys.forEach((k, idx) => {
+      if (resps[idx] && resps[idx].getResponseCode() === 200) {
+        htmlByCur[k] = resps[idx].getContentText();
+      }
+    });
   } catch (e) {
-    try {
-      const r1 = UrlFetchApp.fetch(usdUrl, { muteHttpExceptions: true, headers: headers });
-      if (r1.getResponseCode() === 200) usdHtml = r1.getContentText();
-    } catch (e1) {}
-    try {
-      const r2 = UrlFetchApp.fetch(sarUrl, { muteHttpExceptions: true, headers: headers });
-      if (r2.getResponseCode() === 200) sarHtml = r2.getContentText();
-    } catch (e2) {}
+    curKeys.forEach((k) => {
+      try {
+        const r = UrlFetchApp.fetch(urls[k], { muteHttpExceptions: true, headers: headers });
+        if (r.getResponseCode() === 200) htmlByCur[k] = r.getContentText();
+      } catch (err) {}
+    });
   }
 
-  const usdBanks = parseBankLiveCurrencyHtml_(usdHtml);
-  const sarBanks = parseBankLiveCurrencyHtml_(sarHtml);
-  const ok = usdBanks.length > 0 || sarBanks.length > 0;
+  const usdBanks = parseBankLiveCurrencyHtml_(htmlByCur.usd || '');
+  const sarBanks = parseBankLiveCurrencyHtml_(htmlByCur.sar || '');
+  const eurBanks = parseBankLiveCurrencyHtml_(htmlByCur.eur || '');
+  const ok = usdBanks.length > 0 || sarBanks.length > 0 || eurBanks.length > 0;
 
   let updatedAt = today;
   try {
@@ -500,6 +504,10 @@ function getEgyptianBankRates(forceRefresh) {
     sar: {
       banks: sarBanks,
       average: computeBankAverage_(sarBanks)
+    },
+    eur: {
+      banks: eurBanks,
+      average: computeBankAverage_(eurBanks)
     }
   };
 

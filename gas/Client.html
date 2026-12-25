@@ -2438,16 +2438,29 @@
     `;
   }
 
+  const EGYPT_BANKS_META = [
+    { key: 'nbe', name: 'البنك الأهلي المصري' },
+    { key: 'bm', name: 'بنك مصر' },
+    { key: 'alex', name: 'بنك الإسكندرية' }
+  ];
+
+  const BANK_CALC_CURRENCIES = [
+    { key: 'usd', code: 'USD', inputId: 'calcUsdAmt', flag: '🇺🇸', label: 'دولار' },
+    { key: 'sar', code: 'SAR', inputId: 'calcSarAmt', flag: '🇸🇦', label: 'ريال' },
+    { key: 'eur', code: 'EUR', inputId: 'calcEurAmt', flag: '🇪🇺', label: 'يورو' }
+  ];
+
   function renderEgyptBanksSection(bankRates, wallets) {
     const grid = document.getElementById('egyptBanksGrid');
     const upd = document.getElementById('bankRatesUpdatedAt');
     const bar = document.getElementById('bankPortfolioCompareBar');
     if (!grid) return;
 
-    if (!bankRates || (!bankRates.usd && !bankRates.sar)) {
+    if (!bankRates || (!bankRates.usd && !bankRates.sar && !bankRates.eur)) {
       if (upd) upd.textContent = '';
       grid.innerHTML = '<div style="color:var(--muted); padding:10px;">جاري جلب أسعار البنوك المصرية... اضغط تحديث إذا تأخر.</div>';
       if (bar) bar.innerHTML = '';
+      renderBankCalculator();
       return;
     }
 
@@ -2459,19 +2472,27 @@
     (wallets || []).forEach((w) => { wMap[w.currency] = Number(w.balance) || 0; });
     const usdBal = wMap.USD || 0;
     const sarBal = wMap.SAR || 0;
+    const eurBal = wMap.EUR || 0;
 
     grid.innerHTML =
       renderBankCurrencyBox('🇺🇸 الدولار الأمريكي', 'USD', bankRates.usd, usdBal) +
-      renderBankCurrencyBox('🇸🇦 الريال السعودي', 'SAR', bankRates.sar, sarBal);
+      renderBankCurrencyBox('🇸🇦 الريال السعودي', 'SAR', bankRates.sar, sarBal) +
+      renderBankCurrencyBox('🇪🇺 اليورو الأوروبي', 'EUR', bankRates.eur, eurBal);
 
     if (bar) {
       const usdAvgBuy = bankRates.usd && bankRates.usd.average ? bankRates.usd.average.buy : 0;
       const sarAvgBuy = bankRates.sar && bankRates.sar.average ? bankRates.sar.average.buy : 0;
-      const totalCashBankEgp = Math.round(((usdBal * usdAvgBuy) + (sarBal * sarAvgBuy)) * 100) / 100;
-      if ((usdBal > 0 || sarBal > 0) && totalCashBankEgp > 0) {
+      const eurAvgBuy = bankRates.eur && bankRates.eur.average ? bankRates.eur.average.buy : 0;
+      const totalCashBankEgp = Math.round(((usdBal * usdAvgBuy) + (sarBal * sarAvgBuy) + (eurBal * eurAvgBuy)) * 100) / 100;
+      const activeNames = [
+        usdBal > 0 ? 'الدولار' : '',
+        sarBal > 0 ? 'الريال' : '',
+        eurBal > 0 ? 'اليورو' : ''
+      ].filter(Boolean).join(' و');
+      if ((usdBal > 0 || sarBal > 0 || eurBal > 0) && totalCashBankEgp > 0) {
         bar.innerHTML = `
           <div class="inline-panel" style="margin-bottom:0; background:#f0fdfa; border-color:#99f6e4; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-            <span>🏦 <strong>إجمالي قيمة الدولار والريال بمحفظتك (حسب متوسط شراء البنوك الثلاثة):</strong></span>
+            <span>🏦 <strong>إجمالي قيمة ${esc(activeNames)} بمحفظتك (حسب متوسط شراء البنوك الثلاثة):</strong></span>
             <strong class="ltr" style="font-size:1.05rem; color:#0f766e;">${fmtNum(totalCashBankEgp)} EGP</strong>
           </div>
         `;
@@ -2479,6 +2500,194 @@
         bar.innerHTML = '';
       }
     }
+
+    renderBankCalculator();
+  }
+
+  function fillBankCalcFromWallets() {
+    const wallets = (APP_STATE.data && APP_STATE.data.wallets) || [];
+    const wMap = {};
+    wallets.forEach((w) => { wMap[w.currency] = Number(w.balance) || 0; });
+    BANK_CALC_CURRENCIES.forEach((meta) => {
+      const el = document.getElementById(meta.inputId);
+      if (!el) return;
+      const val = wMap[meta.code] || 0;
+      el.value = val > 0 ? val : '';
+    });
+    renderBankCalculator();
+  }
+
+  function clearBankCalculator() {
+    BANK_CALC_CURRENCIES.forEach((meta) => {
+      const el = document.getElementById(meta.inputId);
+      if (el) el.value = '';
+    });
+    renderBankCalculator();
+  }
+
+  function renderBankCalculator() {
+    const resEl = document.getElementById('bankCalcResult');
+    if (!resEl) return;
+
+    const entries = BANK_CALC_CURRENCIES.map((meta) => {
+      const el = document.getElementById(meta.inputId);
+      const raw = el ? Number(el.value) : 0;
+      return Object.assign({}, meta, {
+        amount: raw > 0 && !isNaN(raw) ? raw : 0
+      });
+    }).filter((e) => e.amount > 0);
+
+    if (entries.length === 0) {
+      resEl.innerHTML = `
+        <div style="color:var(--muted); font-size:0.85rem; padding:10px 12px; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:10px;">
+          💡 اكتب أي عدد في خانة الدولار أو الريال أو اليورو بالأعلى (أو في أكثر من عملة معاً) وسيتم حساب المقابل بالجنيه فوراً حسب <strong>البنك الأهلي وبنك مصر وبنك الإسكندرية والمتوسط</strong>.
+        </div>
+      `;
+      return;
+    }
+
+    const bankRates = (APP_STATE.data && APP_STATE.data.bankRates) || null;
+    if (!bankRates || (!bankRates.usd && !bankRates.sar && !bankRates.eur)) {
+      resEl.innerHTML = '<div style="color:var(--muted); padding:8px 0;">⏳ أسعار البنوك غير متوفرة بعد — اضغط «تحديث أسعار البنوك» عند الاتصال.</div>';
+      return;
+    }
+
+    const sources = [
+      ...EGYPT_BANKS_META.map((b) => Object.assign({ isAvg: false }, b)),
+      { key: 'avg', name: 'المتوسط (3 بنوك)', isAvg: true }
+    ];
+
+    const computedRows = sources.map((src) => {
+      let totalBuy = 0;
+      let totalSell = 0;
+      let validCount = 0;
+      const details = [];
+
+      entries.forEach((e) => {
+        const curData = bankRates[e.key];
+        const rateObj = src.isAvg
+          ? (curData && curData.average)
+          : ((curData && curData.banks) || []).find((b) => b.key === src.key);
+        const buyRate = rateObj ? Number(rateObj.buy) || 0 : 0;
+        const sellRate = rateObj ? Number(rateObj.sell) || 0 : 0;
+        if (buyRate > 0 && sellRate > 0) {
+          const buyEgp = Math.round(e.amount * buyRate * 100) / 100;
+          const sellEgp = Math.round(e.amount * sellRate * 100) / 100;
+          totalBuy += buyEgp;
+          totalSell += sellEgp;
+          validCount++;
+          details.push({
+            code: e.code,
+            flag: e.flag,
+            amount: e.amount,
+            buyRate: buyRate,
+            sellRate: sellRate,
+            buyEgp: buyEgp,
+            sellEgp: sellEgp
+          });
+        }
+      });
+
+      return {
+        key: src.key,
+        name: src.name,
+        isAvg: src.isAvg,
+        hasData: validCount > 0,
+        complete: validCount === entries.length,
+        totalBuyEgp: Math.round(totalBuy * 100) / 100,
+        totalSellEgp: Math.round(totalSell * 100) / 100,
+        details: details
+      };
+    });
+
+    const bankOnlyRows = computedRows.filter((r) => !r.isAvg && r.hasData);
+    if (bankOnlyRows.length === 0) {
+      resEl.innerHTML = '<div style="color:var(--muted); padding:8px 0;">تعذر إيجاد أسعار للعملة المختارة من البنوك حالياً — اضغط «🔄 تحديث أسعار البنوك».</div>';
+      return;
+    }
+
+    const completeBankRows = bankOnlyRows.filter((r) => r.complete);
+    const compareRows = completeBankRows.length > 0 ? completeBankRows : bankOnlyRows;
+    const maxBuy = Math.max(...compareRows.map((r) => r.totalBuyEgp));
+    const minSell = Math.min(...compareRows.map((r) => r.totalSellEgp));
+    const allBuyEq = compareRows.every((r) => Math.abs(r.totalBuyEgp - maxBuy) < 0.01);
+    const allSellEq = compareRows.every((r) => Math.abs(r.totalSellEgp - minSell) < 0.01);
+    const isSingle = entries.length === 1;
+
+    const summaryPills = entries
+      .map((e) => `<span class="badge badge-ok ltr">${e.flag} ${fmtNum(e.amount)} ${e.code}</span>`)
+      .join(' ');
+
+    const rowsHtml = computedRows.filter((r) => r.hasData).map((r) => {
+      const iconHtml = r.isAvg
+        ? '<span class="bank-avg-icon">📊</span>'
+        : (BANK_LOGOS[r.key] ? `<img class="bank-icon" src="${BANK_LOGOS[r.key]}" alt="${esc(r.name)}" />` : '<span class="bank-avg-icon">🏦</span>');
+
+      const inCompare = !r.isAvg && (completeBankRows.length === 0 || r.complete);
+      const bestBuyPill = inCompare && !allBuyEq && Math.abs(r.totalBuyEgp - maxBuy) < 0.01
+        ? '<span class="bank-best-pill">أعلى عائد بيع لك</span>' : '';
+      const bestSellPill = inCompare && !allSellEq && Math.abs(r.totalSellEgp - minSell) < 0.01
+        ? '<span class="bank-best-pill">أقل تكلفة شراء</span>' : '';
+      const partialNote = !r.complete ? '<div style="font-size:0.7rem; color:#d97706;">بعض العملات غير متوفرة حالياً</div>' : '';
+
+      if (isSingle) {
+        const d = r.details[0];
+        return `
+          <tr class="${r.isAvg ? 'bank-avg-row' : ''}">
+            <td>
+              <div class="bank-cell">${iconHtml}<div><div>${esc(r.name)}</div>${partialNote}</div></div>
+            </td>
+            <td class="ltr">${fmtBankRate(d.buyRate)}</td>
+            <td class="ltr"><strong>${fmtNum(r.totalBuyEgp)} EGP</strong>${bestBuyPill}</td>
+            <td class="ltr">${fmtBankRate(d.sellRate)}</td>
+            <td class="ltr"><strong>${fmtNum(r.totalSellEgp)} EGP</strong>${bestSellPill}</td>
+          </tr>
+        `;
+      }
+
+      const breakdownHtml = r.details.map((d) =>
+        `<div style="font-size:0.78rem; line-height:1.6;"><span class="ltr">${d.flag} ${fmtNum(d.amount)} ${d.code}</span>: شراء <strong class="ltr">${fmtNum(d.buyEgp)}</strong> | بيع <strong class="ltr">${fmtNum(d.sellEgp)}</strong> ج</div>`
+      ).join('');
+
+      return `
+        <tr class="${r.isAvg ? 'bank-avg-row' : ''}">
+          <td>
+            <div class="bank-cell">${iconHtml}<div><div>${esc(r.name)}</div>${partialNote}</div></div>
+          </td>
+          <td>${breakdownHtml}</td>
+          <td class="ltr"><strong>${fmtNum(r.totalBuyEgp)} EGP</strong>${bestBuyPill}</td>
+          <td class="ltr"><strong>${fmtNum(r.totalSellEgp)} EGP</strong>${bestSellPill}</td>
+        </tr>
+      `;
+    }).join('');
+
+    const headHtml = isSingle
+      ? `<tr>
+           <th>البنك / المتوسط</th>
+           <th>سعر الشراء</th>
+           <th>لو هتبيع للبنك (شراء EGP)</th>
+           <th>سعر البيع</th>
+           <th>لو هتشتري من البنك (بيع EGP)</th>
+         </tr>`
+      : `<tr>
+           <th>البنك / المتوسط</th>
+           <th>تفصيل كل عملة</th>
+           <th>الإجمالي لو هتبيع للبنك (EGP)</th>
+           <th>الإجمالي لو هتشتري من البنك (EGP)</th>
+         </tr>`;
+
+    resEl.innerHTML = `
+      <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+        <div style="font-size:0.86rem; font-weight:700; color:var(--primary);">المبالغ المحسوبة: ${summaryPills}</div>
+        <span style="font-size:0.76rem; color:var(--muted);">الشراء = البنك يشتري منك • البيع = البنك يبيع لك</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>${headHtml}</thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
   }
 
   function renderWalletsView(wallets, totalEgp, fxHistory, foreignArchive, bankRates) {

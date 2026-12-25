@@ -380,14 +380,39 @@
 
         <div class="card" id="egyptBanksCard">
           <div class="card-title">
-            <span>🏦 أسعار الدولار والريال في البنوك المصرية (شراء / بيع)</span>
+            <span>🏦 أسعار الدولار والريال واليورو في البنوك المصرية (شراء / بيع)</span>
             <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
               <span id="bankRatesUpdatedAt" style="font-size:0.78rem; color:var(--muted);"></span>
               <button class="btn btn-sm btn-outline" onclick="refreshAllData(false, true)">🔄 تحديث أسعار البنوك</button>
             </div>
           </div>
-          <div id="egyptBanksGrid" class="grid-2"></div>
+          <div id="egyptBanksGrid" class="grid-3"></div>
           <div id="bankPortfolioCompareBar" style="margin-top:12px;"></div>
+        </div>
+
+        <div class="card" id="bankCalcCard">
+          <div class="card-title">
+            <span>🧮 حاسبة الدولار والريال واليورو بالجنيه (حسب البنوك الثلاثة والمتوسط)</span>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <button class="btn btn-sm btn-outline" onclick="fillBankCalcFromWallets()">💰 تعبئة برصيد محفظتي</button>
+              <button class="btn btn-sm btn-outline" onclick="clearBankCalculator()">🧹 تصفير</button>
+            </div>
+          </div>
+          <div class="grid-3">
+            <div class="field">
+              <label for="calcUsdAmt">🇺🇸 عدد الدولار (USD)</label>
+              <input type="number" step="any" min="0" id="calcUsdAmt" dir="ltr" placeholder="مثال: 100" oninput="renderBankCalculator()" />
+            </div>
+            <div class="field">
+              <label for="calcSarAmt">🇸🇦 عدد الريال (SAR)</label>
+              <input type="number" step="any" min="0" id="calcSarAmt" dir="ltr" placeholder="مثال: 1000" oninput="renderBankCalculator()" />
+            </div>
+            <div class="field">
+              <label for="calcEurAmt">🇪🇺 عدد اليورو (EUR)</label>
+              <input type="number" step="any" min="0" id="calcEurAmt" dir="ltr" placeholder="مثال: 100" oninput="renderBankCalculator()" />
+            </div>
+          </div>
+          <div id="bankCalcResult" style="margin-top:12px;"></div>
         </div>
 
         <div class="card" id="archiveLastRowCard" style="display:none;">

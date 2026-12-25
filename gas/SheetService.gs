@@ -1412,12 +1412,15 @@ function syncOpeningBalancesFromArchiveLastRow_(ss, resetLegacyCutoffDate, skipR
 
   let nextFxNum = getNextIdNumber_(shFx, 'FX');
   targets.forEach((t) => {
-    const matchedLine = (last.handLines || []).find((ln) => {
-      const a = toAsciiDigitsLocal_(ln);
-      if (t.cur === 'USD') return /دولار|usd/i.test(a);
-      if (t.cur === 'SAR') return /ريال|sar/i.test(a);
-      return /دهب|ذهب|g\b/i.test(a);
-    }) || t.label;
+    const startRx = t.cur === 'USD'
+      ? /^[\d,.]+\s*(?:دولار|usd(?=\s|$|[\(\)،,]))/i
+      : (t.cur === 'SAR'
+        ? /^[\d,.]+\s*(?:ريال|sar(?=\s|$|[\(\)،,]))/i
+        : /^[\d,.]+\s*(?:جرام|دهب|ذهب|g(?=\s|$|[\(\)،,]))/i);
+    const broadRx = t.cur === 'USD' ? /دولار|usd/i : (t.cur === 'SAR' ? /ريال|sar/i : /دهب|ذهب|g\b/i);
+    const matchedLine = (last.handLines || []).find((ln) => startRx.test(toAsciiDigitsLocal_(ln)))
+      || (last.handLines || []).find((ln) => broadRx.test(toAsciiDigitsLocal_(ln)))
+      || t.label;
 
     if (foundRowIdx[t.cur]) {
       const rowNum = foundRowIdx[t.cur];
