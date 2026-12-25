@@ -1582,7 +1582,9 @@
         pObj.status = Math.abs(pObj.liveEgpEquivalent) < 1 ? 'خالص' : pObj.liveEgpEquivalent > 0 ? 'لي عنده' : 'له عندي';
       }
 
-      if (currency !== 'EGP' || raw.type === 'تغيير عملة' || raw.type === 'ذهب واستثمار') {
+      const isArchiveAnchored = snap.walletSource === 'archive_last_row' ||
+        Boolean(snap.foreignArchive && snap.foreignArchive.lastRow && snap.foreignArchive.lastRow.parsedBalances);
+      if (!isArchiveAnchored && (currency !== 'EGP' || raw.type === 'تغيير عملة' || raw.type === 'ذهب واستثمار')) {
         let delta = amount;
         if (raw.type === 'مصروف' || raw.type === 'تغيير عملة') delta = -amount;
         else if (raw.type === 'أشخاص') {
@@ -2692,6 +2694,16 @@
 
   function renderWalletsView(wallets, totalEgp, fxHistory, foreignArchive, bankRates) {
     document.getElementById('totalPortfolioVal').textContent = fmtNum(totalEgp) + ' EGP';
+    const srcEl = document.getElementById('walletSourceBanner');
+    if (srcEl) {
+      const last = foreignArchive && foreignArchive.lastRow;
+      if (last && last.parsedBalances) {
+        srcEl.style.display = 'block';
+        srcEl.innerHTML = `📌 <strong>المرجع المعتمد للرصيد:</strong> آخر صف في ورقة <strong>«أرشيف الأجنبي»</strong> بتاريخ <span class="ltr">${esc(last.date || '')}</span> مباشرةً دون جمع أو خصم حركات إضافية.`;
+      } else {
+        srcEl.style.display = 'none';
+      }
+    }
     document.getElementById('walletsGrid').innerHTML = wallets.map((w) => `
       <div class="kpi kpi-gold">
         <div class="kpi-label">${esc(w.label)}</div>

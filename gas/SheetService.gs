@@ -557,7 +557,8 @@ function getRawAppSnapshot_(forceRefresh) {
     return pm;
   }).sort((a, b) => Math.abs(b.liveEgpEquivalent) - Math.abs(a.liveEgpEquivalent) || b.totalCount - a.totalCount);
 
-  // 3) Read Foreign Currencies & Gold Wallets
+  // 3) Read Foreign Archive (authoritative source for FX & Gold balances) & FX History
+  const foreignArchive = readForeignArchiveData_(ss);
   const shFx = ss.getSheetByName(SHEET_NAMES.WALLETS);
   const walletBalances = { USD: 0, SAR: 0, EUR: 0, GOLD_24K: 0, GOLD_21K: 0 };
   const fxHistory = [];
@@ -589,6 +590,26 @@ function getRawAppSnapshot_(forceRefresh) {
     }
   }
 
+  let walletSource = 'fx_ledger';
+  const archiveLastPb = foreignArchive && foreignArchive.lastRow && foreignArchive.lastRow.parsedBalances;
+  if (archiveLastPb) {
+    const hasArchiveVals = [
+      archiveLastPb.usd,
+      archiveLastPb.sar,
+      archiveLastPb.eur,
+      archiveLastPb.gold24k,
+      archiveLastPb.gold21k
+    ].some((v) => v !== null && v !== undefined && !isNaN(v));
+    if (hasArchiveVals) {
+      walletSource = 'archive_last_row';
+      walletBalances.USD = archiveLastPb.usd !== null && !isNaN(archiveLastPb.usd) ? archiveLastPb.usd : 0;
+      walletBalances.SAR = archiveLastPb.sar !== null && !isNaN(archiveLastPb.sar) ? archiveLastPb.sar : 0;
+      walletBalances.EUR = archiveLastPb.eur !== null && !isNaN(archiveLastPb.eur) ? archiveLastPb.eur : 0;
+      walletBalances.GOLD_24K = archiveLastPb.gold24k !== null && !isNaN(archiveLastPb.gold24k) ? archiveLastPb.gold24k : 0;
+      walletBalances.GOLD_21K = archiveLastPb.gold21k !== null && !isNaN(archiveLastPb.gold21k) ? archiveLastPb.gold21k : 0;
+    }
+  }
+
   let totalPortfolioEgp = 0;
   const wallets = Object.keys(walletBalances).map((cur) => {
     const bal = Math.round(walletBalances[cur] * 100) / 100;
@@ -609,7 +630,6 @@ function getRawAppSnapshot_(forceRefresh) {
   const activeSheetUrl = ss.getUrl() || `https://docs.google.com/spreadsheets/d/${ss.getId()}/edit`;
   const origId = typeof ORIGINAL_SPREADSHEET_ID !== 'undefined' ? ORIGINAL_SPREADSHEET_ID : '1dWYokjW3QVkTUiPeuS-3W_AQB8fKpgxxzWrfQsPLCpA';
   const originalSheetUrl = `https://docs.google.com/spreadsheets/d/${origId}/edit`;
-  const foreignArchive = readForeignArchiveData_(ss);
 
   const sortedFxHistory = fxHistory.slice().sort((a, b) => {
     const aAct = String(a.cycle || '').indexOf('نشط') === 0 ? 0 : 1;
@@ -625,6 +645,7 @@ function getRawAppSnapshot_(forceRefresh) {
     peopleSummary: peopleSummary,
     peopleEntries: peopleEntries.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 150),
     wallets: wallets,
+    walletSource: walletSource,
     totalPortfolioEgp: Math.round(totalPortfolioEgp * 100) / 100,
     fxHistory: sortedFxHistory,
     bankRates: bankRates,
@@ -1251,7 +1272,9 @@ function parseForeignArchiveRow_(rawRow) {
 
   let usd = null;
   let sar = null;
+  let eur = null;
   let gold24k = null;
+  let gold21k = null;
   const handLines = handText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   for (let i = 0; i < handLines.length; i++) {
     const lineAscii = toAsciiDigitsLocal_(handLines[i]);
@@ -1263,6 +1286,16 @@ function parseForeignArchiveRow_(rawRow) {
     m = lineAscii.match(/^([\d,]+(?:\.\d+)?)\s*(?:ريال|sar(?=\s|$|[\(\)،,]))/i);
     if (m && sar === null) {
       sar = Number(m[1].replace(/,/g, ''));
+      continue;
+    }
+    m = lineAscii.match(/^([\d,]+(?:\.\d+)?)\s*(?:يورو|eur(?=\s|$|[\(\)،,]))/i);
+    if (m && eur === null) {
+      eur = Number(m[1].replace(/,/g, ''));
+      continue;
+    }
+    m = lineAscii.match(/^([\d,]+(?:\.\d+)?)\s*(?:جرام\s*(?:ذهب|دهب)?\s*عيار\s*21|(?:ذهب|دهب)\s*عيار\s*21|عيار\s*21|g21(?=\s|$|[\(\)،,]))/i);
+    if (m && gold21k === null) {
+      gold21k = Number(m[1].replace(/,/g, ''));
       continue;
     }
     m = lineAscii.match(/^([\d,]+(?:\.\d+)?)\s*(?:جرام(?:\s*(?:ذهب|دهب|سبايك\s*(?:ذهب|دهب))?)?|دهب|ذهب|g(?=\s|$|[\(\)،,]))/i);
@@ -1283,7 +1316,9 @@ function parseForeignArchiveRow_(rawRow) {
     parsedBalances: {
       usd: usd,
       sar: sar,
-      gold24k: gold24k
+      eur: eur,
+      gold24k: gold24k,
+      gold21k: gold21k
     }
   };
 }
@@ -1385,8 +1420,10 @@ function syncOpeningBalancesFromArchiveLastRow_(ss, resetLegacyCutoffDate, skipR
   const targets = [
     { cur: 'USD', val: pb.usd, label: 'رصيد الدولار الموثق من آخر صف بأرشيف الأجنبي', fallbackRate: 50.88 },
     { cur: 'SAR', val: pb.sar, label: 'رصيد الريال الموثق من آخر صف بأرشيف الأجنبي', fallbackRate: 13.57 },
-    { cur: 'GOLD_24K', val: pb.gold24k, label: 'رصيد الذهب عيار 24 الموثق من آخر صف بأرشيف الأجنبي', fallbackRate: 7537.55 }
-  ].filter((t) => t.val !== null && !isNaN(t.val));
+    { cur: 'EUR', val: pb.eur, label: 'رصيد اليورو الموثق من آخر صف بأرشيف الأجنبي', fallbackRate: 57.5 },
+    { cur: 'GOLD_24K', val: pb.gold24k, label: 'رصيد الذهب عيار 24 الموثق من آخر صف بأرشيف الأجنبي', fallbackRate: 7537.55 },
+    { cur: 'GOLD_21K', val: pb.gold21k, label: 'رصيد الذهب عيار 21 الموثق من آخر صف بأرشيف الأجنبي', fallbackRate: 6595.0 }
+  ].filter((t) => t.val !== null && t.val !== undefined && !isNaN(t.val));
 
   const foundRowIdx = {};
   const existing = shFx.getLastRow() >= 2 ? shFx.getRange(2, 1, shFx.getLastRow() - 1, 12).getValues() : [];
@@ -1398,7 +1435,7 @@ function syncOpeningBalancesFromArchiveLastRow_(ss, resetLegacyCutoffDate, skipR
     const cycle = String(r[10] || '').trim();
     const dt = normalizeDateStr_(r[1]);
 
-    if (op.indexOf('رصيد افتتاحي') === 0 && (cur === 'USD' || cur === 'SAR' || cur === 'GOLD_24K')) {
+    if (op.indexOf('رصيد افتتاحي') === 0 && (cur === 'USD' || cur === 'SAR' || cur === 'EUR' || cur === 'GOLD_24K' || cur === 'GOLD_21K')) {
       if (foundRowIdx[cur] === undefined || cycle.indexOf('نشط') === 0) {
         foundRowIdx[cur] = i + 2;
         continue;
@@ -1416,8 +1453,12 @@ function syncOpeningBalancesFromArchiveLastRow_(ss, resetLegacyCutoffDate, skipR
       ? /^[\d,.]+\s*(?:دولار|usd(?=\s|$|[\(\)،,]))/i
       : (t.cur === 'SAR'
         ? /^[\d,.]+\s*(?:ريال|sar(?=\s|$|[\(\)،,]))/i
-        : /^[\d,.]+\s*(?:جرام|دهب|ذهب|g(?=\s|$|[\(\)،,]))/i);
-    const broadRx = t.cur === 'USD' ? /دولار|usd/i : (t.cur === 'SAR' ? /ريال|sar/i : /دهب|ذهب|g\b/i);
+        : (t.cur === 'EUR'
+          ? /^[\d,.]+\s*(?:يورو|eur(?=\s|$|[\(\)،,]))/i
+          : (t.cur === 'GOLD_21K'
+            ? /^[\d,.]+\s*(?:جرام\s*(?:ذهب|دهب)?\s*عيار\s*21|(?:ذهب|دهب)\s*عيار\s*21|عيار\s*21|g21)/i
+            : /^[\d,.]+\s*(?:جرام|دهب|ذهب|g(?=\s|$|[\(\)،,]))/i)));
+    const broadRx = t.cur === 'USD' ? /دولار|usd/i : (t.cur === 'SAR' ? /ريال|sar/i : (t.cur === 'EUR' ? /يورو|eur/i : /دهب|ذهب|g\b/i));
     const matchedLine = (last.handLines || []).find((ln) => startRx.test(toAsciiDigitsLocal_(ln)))
       || (last.handLines || []).find((ln) => broadRx.test(toAsciiDigitsLocal_(ln)))
       || t.label;
@@ -1541,7 +1582,7 @@ function syncForeignArchiveAndWalletsManually() {
       }
       if (cleaned.length > 0) formatForeignArchiveSheet_(shArch, cleaned);
     }
-    const last = syncOpeningBalancesFromArchiveLastRow_(ss, '2026-11-26', false);
+    const last = syncOpeningBalancesFromArchiveLastRow_(ss, getTodayCairoStr_(), false);
     SpreadsheetApp.flush();
     invalidateAppCache_();
     return {
