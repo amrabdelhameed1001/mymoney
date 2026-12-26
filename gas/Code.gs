@@ -44,21 +44,24 @@ function doPost(e) {
 
     const handlers = {
       apiVerifyToken: () => ({ ok: true }),
-      apiGetInitialData: () => apiGetInitialData(args[0]),
+      apiGetInitialData: () => apiGetInitialData(args[0], args[1]),
       apiParseVoiceText: () => apiParseVoiceText(args[0], args[1]),
       apiParseAudioBlob: () => apiParseAudioBlob(args[0], args[1]),
       apiParseReceiptImage: () => apiParseReceiptImage(args[0], args[1], args[2]),
       apiLookupRate: () => apiLookupRate(args[0], args[1]),
-      apiSaveTransactions: () => apiSaveTransactions(args[0]),
-      apiUpdateTransaction: () => apiUpdateTransaction(args[0], args[1]),
-      apiDeleteTransaction: () => apiDeleteTransaction(args[0]),
-      apiDeletePersonEntry: () => apiDeletePersonEntry(args[0]),
-      apiSettlePerson: () => apiSettlePerson(args[0], args[1]),
+      apiSaveTransactions: () => apiSaveTransactions(args[0], args[1]),
+      apiUpdateTransaction: () => apiUpdateTransaction(args[0], args[1], args[2]),
+      apiDeleteTransaction: () => apiDeleteTransaction(args[0], args[1]),
+      apiDeletePersonEntry: () => apiDeletePersonEntry(args[0], args[1]),
+      apiSettlePerson: () => apiSettlePerson(args[0], args[1], args[2]),
       apiSetGeminiKey: () => apiSetGeminiKey(args[0]),
-      apiBackfillRates: () => apiBackfillRates(),
-      apiSyncWalletsFromArchive: () => apiSyncWalletsFromArchive(),
-      apiAddPerson: () => apiAddPerson(args[0], args[1]),
-      apiDeletePerson: () => apiDeletePerson(args[0], args[1]),
+      apiBackfillRates: () => apiBackfillRates(args[0]),
+      apiSyncWalletsFromArchive: () => apiSyncWalletsFromArchive(args[0]),
+      apiUnlockVault: () => apiUnlockVault(args[0], args[1]),
+      apiSetVaultPasscode: () => apiSetVaultPasscode(args[0], args[1]),
+      apiSetStealthMode: () => apiSetStealthMode(args[0], args[1]),
+      apiAddPerson: () => apiAddPerson(args[0], args[1], args[2]),
+      apiDeletePerson: () => apiDeletePerson(args[0], args[1], args[2]),
       apiSavePersonPhone: () => apiSavePersonPhone(args[0], args[1]),
       apiSetWebToken: () => apiSetWebToken(args[0])
     };
@@ -89,6 +92,8 @@ function onOpen() {
     .addItem('📱 فتح في الشريط الجانبي', 'openMainAppSidebar')
     .addSeparator()
     .addItem('🔑 تعيين رمز الدخول لتطبيق GitHub Pages', 'menuSetWebToken')
+    .addItem('🔐 تعيين رمز الخزنة السرية (العملات والذهب)', 'menuSetVaultPasscode')
+    .addItem('👁️ تفعيل / إلغاء وضع الإخفاء (تراجع كامل)', 'menuToggleStealthVault')
     .addItem('🔄 تحديث أسعار الصرف المفقودة', 'menuBackfillRates')
     .addItem('💱 إعادة تنسيق أرشيف الأجنبي ومزامنة المحافظ', 'menuSyncForeignArchive')
     .addToUi();
@@ -138,6 +143,38 @@ function menuSetWebToken() {
   }
 }
 
+function menuSetVaultPasscode() {
+  const ui = SpreadsheetApp.getUi();
+  const cur = getVaultPasscode_();
+  const promptMsg = cur
+    ? 'الرمز السري للخزنة مُعيّن حالياً. أدخل رمزاً جديداً (4 أحرف/أرقام على الأقل) لتغييره:'
+    : 'أدخل الرمز السري الخاص بالخزنة المخفية (العملات والذهب) — 4 أحرف/أرقام على الأقل:';
+  const res = ui.prompt('🔐 رمز الخزنة السرية للعملات والذهب', promptMsg, ui.ButtonSet.OK_CANCEL);
+  if (res.getSelectedButton() === ui.Button.OK) {
+    const val = res.getResponseText().trim();
+    if (val.length >= 4) {
+      setVaultPasscode_(val);
+      ui.alert('✅ تم حفظ رمز الخزنة السرية بنجاح!');
+    } else if (val.length > 0) {
+      ui.alert('❌ الرمز يجب أن لا يقل عن 4 أحرف أو أرقام.');
+    }
+  }
+}
+
+function menuToggleStealthVault() {
+  const ss = getTargetSpreadsheet_();
+  const nextEnabled = !isStealthVaultEnabled_();
+  setStealthVaultEnabled(nextEnabled);
+  applyStealthSheetVisibility_(ss, nextEnabled);
+  SpreadsheetApp.flush();
+  invalidateAppCache_();
+  SpreadsheetApp.getUi().alert(
+    nextEnabled
+      ? '🕵️ تم تفعيل وضع الإخفاء وإخفاء ورقتي «أرشيف الأجنبي» و«الأرصدة والعملات».'
+      : '👁️ تم إلغاء وضع الإخفاء وإظهار ورقتي «أرشيف الأجنبي» و«الأرصدة والعملات» والتبويب للجميع.'
+  );
+}
+
 function menuBackfillRates() {
   const res = backfillMissingRatesInSheet();
   SpreadsheetApp.getUi().alert(`تم فحص الأسعار وتحديث ${res.updated} معاملة من الإنترنت.`);
@@ -150,8 +187,8 @@ function menuSyncForeignArchive() {
 
 // ===== Client RPC API (google.script.run & REST dispatch) =====
 
-function apiGetInitialData(filters) {
-  return getDashboardAndAppData(filters);
+function apiGetInitialData(filters, vaultPin) {
+  return getDashboardAndAppData(filters, isVaultAuthorized_(vaultPin));
 }
 
 function apiParseVoiceText(transcript, options) {
@@ -170,44 +207,109 @@ function apiLookupRate(currency, dateStr) {
   return getRateForDate(currency, dateStr);
 }
 
-function apiSaveTransactions(items) {
-  return saveApprovedTransactions(items);
+function apiSaveTransactions(items, vaultPin) {
+  return saveApprovedTransactions(items, vaultPin);
 }
 
-function apiUpdateTransaction(txId, updatedItem) {
-  return updateTransactionById(txId, updatedItem);
+function apiUpdateTransaction(txId, updatedItem, vaultPin) {
+  return updateTransactionById(txId, updatedItem, vaultPin);
 }
 
-function apiDeleteTransaction(txId) {
-  return deleteTransactionById(txId);
+function apiDeleteTransaction(txId, vaultPin) {
+  return deleteTransactionById(txId, vaultPin);
 }
 
-function apiDeletePersonEntry(pId) {
-  return deletePersonEntryById(pId);
+function apiDeletePersonEntry(pId, vaultPin) {
+  return deletePersonEntryById(pId, vaultPin);
 }
 
-function apiSettlePerson(personName, note) {
-  return settlePersonBalance(personName, note);
+function apiSettlePerson(personName, note, vaultPin) {
+  return settlePersonBalance(personName, note, vaultPin);
 }
 
 function apiSetGeminiKey(key) {
   return setGeminiApiKey(key);
 }
 
-function apiBackfillRates() {
-  return backfillMissingRatesInSheet();
+function apiBackfillRates(vaultPin) {
+  return backfillMissingRatesInSheet(vaultPin);
 }
 
-function apiSyncWalletsFromArchive() {
-  return syncForeignArchiveAndWalletsManually();
+function apiSyncWalletsFromArchive(vaultPin) {
+  if (isStealthVaultEnabled_() && !isVaultAuthorized_(vaultPin)) {
+    return { ok: false, unauthorizedVault: true, error: 'مطلوب فتح الخزنة السرية أولاً للمزامنة.' };
+  }
+  return syncForeignArchiveAndWalletsManually(vaultPin);
 }
 
-function apiAddPerson(personName, phone) {
-  return addPersonToDirectory(personName, phone);
+function apiUnlockVault(vaultPin, forceRefresh) {
+  if (!isStealthVaultEnabled_()) {
+    return {
+      ok: true,
+      vaultUnlocked: true,
+      data: getDashboardAndAppData({ forceRefresh: Boolean(forceRefresh) }, true)
+    };
+  }
+  const saved = getVaultPasscode_();
+  if (!saved) {
+    return { ok: false, needsSetup: true, error: 'لم يتم تعيين رمز للخزنة المخفية بعد.' };
+  }
+  if (String(vaultPin || '').trim() !== saved) {
+    return { ok: false, unauthorizedVault: true, error: 'الرمز غير صحيح.' };
+  }
+  return {
+    ok: true,
+    vaultUnlocked: true,
+    data: getDashboardAndAppData({ forceRefresh: Boolean(forceRefresh) }, true)
+  };
 }
 
-function apiDeletePerson(personName, deleteHistory) {
-  return deletePersonFromDirectory(personName, deleteHistory);
+function apiSetVaultPasscode(currentPin, newPin) {
+  const saved = getVaultPasscode_();
+  if (saved && String(currentPin || '').trim() !== saved) {
+    return { ok: false, error: 'الرمز الحالي غير صحيح.' };
+  }
+  const cleanNew = String(newPin || '').trim();
+  if (cleanNew.length < 4) {
+    return { ok: false, error: 'يرجى إدخال رمز لا يقل عن 4 أحرف أو أرقام.' };
+  }
+  setVaultPasscode_(cleanNew);
+  return {
+    ok: true,
+    hasVaultPasscode: true,
+    vaultUnlocked: true,
+    message: 'تم حفظ رمز المنطقة الخاصة بنجاح!',
+    data: getDashboardAndAppData({}, true)
+  };
+}
+
+function apiSetStealthMode(enabled, vaultPin) {
+  const saved = getVaultPasscode_();
+  if (!enabled && saved && String(vaultPin || '').trim() !== saved) {
+    return { ok: false, error: 'مطلوب رمز المنطقة الخاصة لتعطيل وضع الإخفاء.' };
+  }
+  const ss = getTargetSpreadsheet_();
+  setStealthVaultEnabled(Boolean(enabled));
+  applyStealthSheetVisibility_(ss, Boolean(enabled));
+  SpreadsheetApp.flush();
+  invalidateAppCache_();
+  const includeVault = !enabled || isVaultAuthorized_(vaultPin);
+  return {
+    ok: true,
+    stealthEnabled: Boolean(enabled),
+    message: enabled
+      ? 'تم تفعيل وضع الإخفاء الكامل وإخفاء أوراق الأجنبي والأرصدة في الشيت.'
+      : 'تم التراجع عن الإخفاء وإظهار العملات والذهب وأوراق الشيت بالكامل.',
+    freshData: getDashboardAndAppData({}, includeVault)
+  };
+}
+
+function apiAddPerson(personName, phone, vaultPin) {
+  return addPersonToDirectory(personName, phone, vaultPin);
+}
+
+function apiDeletePerson(personName, deleteHistory, vaultPin) {
+  return deletePersonFromDirectory(personName, deleteHistory, vaultPin);
 }
 
 function apiSavePersonPhone(personName, phone) {

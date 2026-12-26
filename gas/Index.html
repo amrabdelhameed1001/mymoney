@@ -41,18 +41,19 @@
     <!-- Top Navigation -->
     <header class="topbar">
       <div class="topbar-inner">
-        <div class="brand">
+        <div class="brand" id="brandSecretArea" onclick="handleSecretBrandTap()">
           <span style="font-size:1.6rem;">💰</span>
           <div>
             <div class="brand-title">حساباتي الذكية <span id="networkStatusPill" class="net-pill" style="display:none;"></span><span id="syncStatusBadge" style="font-size:0.72rem; font-weight:600; opacity:0.9; margin-right:6px;"></span></div>
-            <div class="brand-sub" id="engineSubtitle">إدخال صوتي ذكي • متعدد العملات • يعمل من الموبايل واللابتوب</div>
+            <div class="brand-sub" id="engineSubtitle">إدخال صوتي ذكي • تصنيف تلقائي • يعمل من الموبايل واللابتوب</div>
           </div>
         </div>
         <nav class="desktop-nav">
           <button class="nav-btn active" onclick="switchTab('voice', this)">🎙️ الإدخال الصوتي</button>
           <button class="nav-btn" onclick="switchTab('dashboard', this)">📊 الداشبورد والفلاتر</button>
           <button class="nav-btn" onclick="switchTab('people', this)">👥 حسابات الأشخاص</button>
-          <button class="nav-btn" onclick="switchTab('wallets', this)">💱 العملات والذهب</button>
+          <button id="navWalletsBtn" class="nav-btn" style="display:none;" onclick="switchTab('wallets', this)">💱 العملات والذهب</button>
+          <button id="vaultLockTopBtn" class="nav-btn" style="display:none; background:rgba(220,38,38,0.28); border-color:rgba(254,202,202,0.45);" onclick="lockVaultNow(false)">🔒 قفل</button>
           <button class="nav-btn" onclick="switchTab('settings', this)">⚙️ الإعدادات</button>
         </nav>
       </div>
@@ -117,15 +118,7 @@
               <button class="btn btn-outline" onclick="clearVoiceDrafts()">🗑️ مسح</button>
             </div>
 
-            <div class="chips">
-              <button class="chip" onclick="useSample('صرفت 500 جنيه فواكه النهاردة')">صرفت 500 جنيه فواكه النهاردة</button>
-              <button class="chip" onclick="useSample('جبت فطار بـ 65 جنيه ومواصلات الكلية بـ 40 جنيه إمبارح')">فطار 65 ومواصلات 40 إمبارح</button>
-              <button class="chip" onclick="useSample('جالي راتب مؤشرات 5000 ريال النهاردة')">جالي راتب مؤشرات 5000 ريال</button>
-              <button class="chip" onclick="useSample('أخدت من الحاج 2000 جنيه إمبارح')">أخدت من الحاج 2000 جنيه إمبارح</button>
-              <button class="chip" onclick="useSample('اديت أحمد 500 دولار سلفة')">اديت أحمد 500 دولار سلفة</button>
-              <button class="chip" onclick="useSample('غيرت 500 ريال بـ 7200 جنيه')">غيرت 500 ريال بـ 7200 جنيه</button>
-              <button class="chip" onclick="useSample('اشتريت سبيكة دهب 5 جرام')">اشتريت سبيكة دهب 5 جرام</button>
-            </div>
+            <div class="chips" id="voiceSampleChips"></div>
           </div>
 
           <!-- Review Drafts Area -->
@@ -197,8 +190,6 @@
                 <option value="مصروف">مصروف</option>
                 <option value="إيراد">إيراد</option>
                 <option value="أشخاص">أشخاص</option>
-                <option value="تغيير عملة">تغيير عملة</option>
-                <option value="ذهب واستثمار">ذهب واستثمار</option>
               </select>
             </div>
             <div class="field">
@@ -207,7 +198,7 @@
             </div>
           </div>
           <div class="grid-3">
-            <div class="field">
+            <div class="field" id="fltCurrencyField" style="display:none;">
               <label>العملة</label>
               <select id="fltCurrency" onchange="applyDashboardFilters()"></select>
             </div>
@@ -237,7 +228,7 @@
             <div class="kpi-val ltr" id="kpiNet">0</div>
           </div>
           <div class="kpi kpi-gold">
-            <div class="kpi-label">الذهب والاستثمار / عدد العمليات</div>
+            <div class="kpi-label" id="kpiGoldLabel">إجمالي عدد العمليات</div>
             <div class="kpi-val ltr" id="kpiGold">0</div>
           </div>
         </div>
@@ -362,8 +353,17 @@
         </div>
       </section>
 
-      <!-- TAB 4: WALLETS & CURRENCIES & GOLD -->
+      <!-- TAB 4: WALLETS & CURRENCIES & GOLD (Stealth Vault Protected) -->
       <section id="tab-wallets" class="tab-panel">
+        <div class="inline-panel" id="vaultControlsBar" style="background:#fffbeb; border-color:#fde68a; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <span id="vaultControlsStatus" style="font-weight:700; color:#92400e;">🔓 المنطقة الخاصة مفتوحة (مؤقتة بالذاكرة فقط)</span>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button id="btnVaultLockNow" class="btn btn-sm btn-danger" onclick="lockVaultNow(false)">🔒 قفل وإخفاء فوراً</button>
+            <button class="btn btn-sm btn-outline" onclick="openChangeVaultPinModal()">🔑 تغيير رمز المنطقة</button>
+            <button id="btnVaultRevertStealth" class="btn btn-sm btn-outline" onclick="revertStealthModeFromUI()">↩️ التراجع عن الإخفاء (إظهار للجميع)</button>
+            <button id="btnVaultEnableStealth" class="btn btn-sm btn-primary" style="display:none;" onclick="enableStealthModeFromUI()">🕵️ إعادة تفعيل الإخفاء الكامل</button>
+          </div>
+        </div>
         <div class="card">
           <div class="card-title">
             <span>💱 الأرصدة الأجنبية والذهب (بتسعير مباشر من الإنترنت اليوم)</span>
@@ -487,7 +487,7 @@
         <div class="card">
           <div class="card-title">📊 روابط ملفات Google Sheets المرتبطة</div>
           <div class="grid-2">
-            <div class="inline-panel" style="margin-bottom:0;">
+            <div class="inline-panel" id="originalSheetCard" style="margin-bottom:0; display:none;">
               <div style="font-weight:700; color:var(--primary); margin-bottom:4px;">✅ الشيت الجديد المربوط بالمنصة (<span id="activeSheetNameSpan">حساباتي_المنصة_الذكية</span>)</div>
               <div id="activeSheetUrlText" class="ltr" style="font-size:0.76rem; color:var(--muted); word-break:break-all; margin-bottom:8px;">...</div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -495,7 +495,7 @@
                 <button class="btn btn-sm btn-outline" onclick="copySheetUrl('active')">📋 نسخ الرابط</button>
               </div>
             </div>
-            <div class="inline-panel" style="margin-bottom:0;">
+            <div class="inline-panel" id="originalSheetCard" style="margin-bottom:0; display:none;">
               <div style="font-weight:700; color:#475569; margin-bottom:4px;">🗄️ الشيت القديم الأصلي (حساباتى — مرجع تاريخي)</div>
               <div id="originalSheetUrlText" class="ltr" style="font-size:0.76rem; color:var(--muted); word-break:break-all; margin-bottom:8px;">...</div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -565,9 +565,45 @@
       <button class="mnav-btn active" onclick="switchTab('voice', this)"><span class="mnav-icon">🎙️</span><span>إدخال</span></button>
       <button class="mnav-btn" onclick="switchTab('dashboard', this)"><span class="mnav-icon">📊</span><span>داشبورد</span></button>
       <button class="mnav-btn" onclick="switchTab('people', this)"><span class="mnav-icon">👥</span><span>الأشخاص</span></button>
-      <button class="mnav-btn" onclick="switchTab('wallets', this)"><span class="mnav-icon">💱</span><span>العملات</span></button>
+      <button id="mnavWalletsBtn" class="mnav-btn" style="display:none;" onclick="switchTab('wallets', this)"><span class="mnav-icon">💱</span><span>العملات</span></button>
       <button class="mnav-btn" onclick="switchTab('settings', this)"><span class="mnav-icon">⚙️</span><span>إعدادات</span></button>
     </nav>
+  </div>
+
+  <!-- Vault Access / PIN Modal -->
+  <div id="vaultUnlockModal" class="modal-backdrop" onclick="if(event.target===this) closeVaultModal()">
+    <div class="modal-card" style="max-width:430px;">
+      <div class="modal-head">
+        <div style="font-weight:800; font-size:1.05rem; color:var(--primary);" id="vaultModalTitle">🔐 دخول المنطقة الخاصة</div>
+        <button class="btn btn-sm btn-outline" onclick="closeVaultModal()">✖️ إغلاق</button>
+      </div>
+      <p id="vaultModalDesc" style="font-size:0.86rem; color:var(--muted); margin-top:0;"></p>
+      <div id="vaultUnlockFields">
+        <div class="field" style="margin-bottom:10px;">
+          <label for="vaultPinInput">الرمز السري</label>
+          <input type="password" id="vaultPinInput" dir="ltr" placeholder="أدخل الرمز..." onkeydown="if(event.key==='Enter') submitVaultModal()" />
+        </div>
+      </div>
+      <div id="vaultSetupFields" style="display:none;">
+        <div class="field" id="vaultCurrentPinRow" style="margin-bottom:10px; display:none;">
+          <label for="vaultCurrentPinInput">الرمز الحالي</label>
+          <input type="password" id="vaultCurrentPinInput" dir="ltr" placeholder="الرمز الحالي..." />
+        </div>
+        <div class="field" style="margin-bottom:10px;">
+          <label for="vaultNewPinInput">الرمز الجديد (4 أحرف/أرقام على الأقل)</label>
+          <input type="password" id="vaultNewPinInput" dir="ltr" placeholder="رمز جديد..." />
+        </div>
+        <div class="field" style="margin-bottom:10px;">
+          <label for="vaultConfirmPinInput">تأكيد الرمز</label>
+          <input type="password" id="vaultConfirmPinInput" dir="ltr" placeholder="أعد كتابة الرمز..." onkeydown="if(event.key==='Enter') submitVaultModal()" />
+        </div>
+      </div>
+      <p id="vaultModalError" style="color:var(--danger); font-size:0.82rem; min-height:18px; margin:4px 0 8px 0;"></p>
+      <div style="display:flex; justify-content:flex-end; gap:8px;">
+        <button class="btn btn-outline" onclick="closeVaultModal()">إلغاء</button>
+        <button id="btnVaultSubmit" class="btn btn-primary" onclick="submitVaultModal()">🔓 فتح</button>
+      </div>
+    </div>
   </div>
 
   <!-- Edit Transaction Modal -->
@@ -586,8 +622,6 @@
             <option value="مصروف">مصروف</option>
             <option value="إيراد">إيراد</option>
             <option value="أشخاص">أشخاص</option>
-            <option value="تغيير عملة">تغيير عملة</option>
-            <option value="ذهب واستثمار">ذهب واستثمار</option>
           </select>
         </div>
         <div class="field">
@@ -603,7 +637,7 @@
           <input type="number" step="any" id="editTxAmount" dir="ltr" oninput="recalcEditTxEgp()" />
         </div>
         <div class="field">
-          <label>العملة / الذهب</label>
+          <label id="editTxCurLabel">العملة</label>
           <select id="editTxCurrency" onchange="onEditTxCurrencyOrDateChange()"></select>
         </div>
         <div class="field">

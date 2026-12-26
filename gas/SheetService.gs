@@ -199,7 +199,7 @@ function normalizeIncomingTxItem_(raw) {
  * حفظ مجموعة معاملات بعد مراجعتها وتعديلها من المستخدم
  * @param {Array<Object>} items
  */
-function saveApprovedTransactions(items) {
+function saveApprovedTransactions(items, vaultPin) {
   if (!Array.isArray(items) || items.length === 0) {
     return { ok: false, error: 'لا توجد بنود للحفظ.' };
   }
@@ -261,7 +261,7 @@ function saveApprovedTransactions(items) {
       savedCount: savedIds.length,
       savedIds: savedIds,
       message: `تم حفظ ${savedIds.length} معاملة بنجاح في الشيت.`,
-      freshData: getDashboardAndAppData({})
+      freshData: getDashboardAndAppData({}, isVaultAuthorized_(vaultPin))
     };
   } finally {
     lock.releaseLock();
@@ -425,12 +425,95 @@ function invalidateAppCache_() {
   } catch (e) {}
 }
 
-function getRawAppSnapshot_(forceRefresh) {
+function applyStealthSheetVisibility_(ss, shouldHide) {
+  if (!ss || typeof ss.getSheetByName !== 'function') return;
+  const targetNames = [SHEET_NAMES.ARCHIVE_FOREIGN, SHEET_NAMES.WALLETS];
+  targetNames.forEach((name) => {
+    try {
+      const sh = ss.getSheetByName(name);
+      if (!sh) return;
+      if (shouldHide) {
+        if (typeof sh.hideSheet === 'function' && (typeof sh.isSheetHidden !== 'function' || !sh.isSheetHidden())) {
+          sh.hideSheet();
+        }
+      } else {
+        if (typeof sh.showSheet === 'function' && (typeof sh.isSheetHidden !== 'function' || sh.isSheetHidden())) {
+          sh.showSheet();
+        }
+      }
+    } catch (e) {}
+  });
+}
+
+function buildPeopleSummaryList_(peopleEntries, dirMap, liveRates) {
+  const peopleMap = {};
+  (peopleEntries || []).forEach((entry) => {
+    const person = entry.person;
+    const dirInfo = dirMap[person];
+    if (dirInfo && dirInfo.status === 'محذوف') return;
+    if (!peopleMap[person]) {
+      peopleMap[person] = {
+        person: person,
+        phone: dirInfo ? dirInfo.phone : '',
+        balances: { EGP: 0, USD: 0, SAR: 0, EUR: 0, GOLD_24K: 0, GOLD_21K: 0 },
+        liveEgpEquivalent: 0,
+        activeCount: 0,
+        totalCount: 0,
+        lastDate: entry.date
+      };
+    }
+    peopleMap[person].totalCount += 1;
+    if (entry.date > peopleMap[person].lastDate) peopleMap[person].lastDate = entry.date;
+    if (entry.cycle === 'نشط') {
+      peopleMap[person].activeCount += 1;
+      peopleMap[person].balances[entry.currency] = (peopleMap[person].balances[entry.currency] || 0) + entry.signedEffect;
+    }
+  });
+
+  Object.keys(dirMap || {}).forEach((pName) => {
+    const d = dirMap[pName];
+    if (d.status === 'محذوف') return;
+    if (!peopleMap[pName]) {
+      peopleMap[pName] = {
+        person: pName,
+        phone: d.phone || '',
+        balances: { EGP: 0, USD: 0, SAR: 0, EUR: 0, GOLD_24K: 0, GOLD_21K: 0 },
+        liveEgpEquivalent: 0,
+        activeCount: 0,
+        totalCount: 0,
+        lastDate: ''
+      };
+    } else if (d.phone && !peopleMap[pName].phone) {
+      peopleMap[pName].phone = d.phone;
+    }
+  });
+
+  return Object.values(peopleMap).map((pm) => {
+    let egpEq = 0;
+    Object.keys(pm.balances).forEach((cur) => {
+      const bal = pm.balances[cur] || 0;
+      const rt = liveRates[cur] ? liveRates[cur].rate : 1;
+      egpEq += bal * rt;
+    });
+    pm.liveEgpEquivalent = Math.round(egpEq * 100) / 100;
+    pm.status = Math.abs(pm.liveEgpEquivalent) < 1 ? 'خالص' : pm.liveEgpEquivalent > 0 ? 'لي عنده' : 'له عندي';
+    return pm;
+  }).sort((a, b) => Math.abs(b.liveEgpEquivalent) - Math.abs(a.liveEgpEquivalent) || b.totalCount - a.totalCount);
+}
+
+function getRawAppSnapshot_(forceRefresh, includeVault) {
   const ss = getTargetSpreadsheet_();
   ensureAhmedLedgerMigrated_(ss);
   ensureForeignArchiveRebuiltV2_(ss);
-  const liveRates = getLivePortfolioRates(Boolean(forceRefresh));
-  const bankRates = typeof getEgyptianBankRates === 'function'
+
+  const stealthEnabled = isStealthVaultEnabled_();
+  const vaultAllowed = !stealthEnabled || Boolean(includeVault);
+  applyStealthSheetVisibility_(ss, stealthEnabled);
+
+  const liveRates = vaultAllowed
+    ? getLivePortfolioRates(Boolean(forceRefresh))
+    : { EGP: { rate: 1, source: 'ثابت', dateUsed: getTodayCairoStr_() } };
+  const bankRates = vaultAllowed && typeof getEgyptianBankRates === 'function'
     ? getEgyptianBankRates(Boolean(forceRefresh))
     : null;
 
@@ -470,7 +553,6 @@ function getRawAppSnapshot_(forceRefresh) {
   const dirMap = readPeopleDirectoryMap_(ss);
   const shPpl = ss.getSheetByName(SHEET_NAMES.PEOPLE);
   const peopleEntries = [];
-  const peopleMap = {};
 
   if (shPpl && shPpl.getLastRow() >= 2) {
     const rawPpl = shPpl.getRange(2, 1, shPpl.getLastRow() - 1, 11).getValues();
@@ -486,7 +568,7 @@ function getRawAppSnapshot_(forceRefresh) {
       const cycle = String(r[9] || 'نشط');
       const dt = normalizeDateStr_(r[1]);
 
-      const entry = {
+      peopleEntries.push({
         id: String(r[0]),
         date: dt,
         person: person,
@@ -498,163 +580,128 @@ function getRawAppSnapshot_(forceRefresh) {
         egpEffect: Math.round(signed * rt * 100) / 100,
         cycle: cycle,
         notes: String(r[10] || '')
-      };
-      peopleEntries.push(entry);
-
-      const dirInfo = dirMap[person];
-      if (dirInfo && dirInfo.status === 'محذوف') {
-        continue;
-      }
-
-      if (!peopleMap[person]) {
-        peopleMap[person] = {
-          person: person,
-          phone: dirInfo ? dirInfo.phone : '',
-          balances: { EGP: 0, USD: 0, SAR: 0, EUR: 0, GOLD_24K: 0, GOLD_21K: 0 },
-          liveEgpEquivalent: 0,
-          activeCount: 0,
-          totalCount: 0,
-          lastDate: dt
-        };
-      }
-      peopleMap[person].totalCount += 1;
-      if (dt > peopleMap[person].lastDate) peopleMap[person].lastDate = dt;
-
-      if (cycle === 'نشط') {
-        peopleMap[person].activeCount += 1;
-        peopleMap[person].balances[cur] = (peopleMap[person].balances[cur] || 0) + signed;
-      }
-    }
-  }
-
-  Object.keys(dirMap).forEach((pName) => {
-    const d = dirMap[pName];
-    if (d.status === 'محذوف') return;
-    if (!peopleMap[pName]) {
-      peopleMap[pName] = {
-        person: pName,
-        phone: d.phone || '',
-        balances: { EGP: 0, USD: 0, SAR: 0, EUR: 0, GOLD_24K: 0, GOLD_21K: 0 },
-        liveEgpEquivalent: 0,
-        activeCount: 0,
-        totalCount: 0,
-        lastDate: ''
-      };
-    } else if (d.phone && !peopleMap[pName].phone) {
-      peopleMap[pName].phone = d.phone;
-    }
-  });
-
-  const peopleSummary = Object.values(peopleMap).map((pm) => {
-    let egpEq = 0;
-    Object.keys(pm.balances).forEach((cur) => {
-      const bal = pm.balances[cur] || 0;
-      const rt = liveRates[cur] ? liveRates[cur].rate : 1;
-      egpEq += bal * rt;
-    });
-    pm.liveEgpEquivalent = Math.round(egpEq * 100) / 100;
-    pm.status = Math.abs(pm.liveEgpEquivalent) < 1 ? 'خالص' : pm.liveEgpEquivalent > 0 ? 'لي عنده' : 'له عندي';
-    return pm;
-  }).sort((a, b) => Math.abs(b.liveEgpEquivalent) - Math.abs(a.liveEgpEquivalent) || b.totalCount - a.totalCount);
-
-  // 3) Read Foreign Archive (authoritative source for FX & Gold balances) & FX History
-  const foreignArchive = readForeignArchiveData_(ss);
-  const shFx = ss.getSheetByName(SHEET_NAMES.WALLETS);
-  const walletBalances = { USD: 0, SAR: 0, EUR: 0, GOLD_24K: 0, GOLD_21K: 0 };
-  const fxHistory = [];
-  if (shFx && shFx.getLastRow() >= 2) {
-    const rawFx = shFx.getRange(2, 1, shFx.getLastRow() - 1, 12).getValues();
-    for (let i = 0; i < rawFx.length; i++) {
-      const r = rawFx[i];
-      if (!r[0] && !r[3]) continue;
-      const cur = String(r[3] || '');
-      const amt = Number(r[4]) || 0;
-      const rt = Number(r[5]) || 1;
-      const cycle = String(r[10] || '');
-      const dt = normalizeDateStr_(r[1]);
-      if (cycle.indexOf('نشط') === 0 && walletBalances.hasOwnProperty(cur)) {
-        walletBalances[cur] += amt;
-      }
-      fxHistory.push({
-        id: String(r[0]),
-        date: dt,
-        op: String(r[2] || ''),
-        currency: cur,
-        amount: amt,
-        rate: rt,
-        egpValue: Math.round(amt * rt * 100) / 100,
-        rateSource: String(r[7] || ''),
-        cycle: cycle,
-        notes: String(r[11] || '')
       });
     }
   }
 
-  let walletSource = 'fx_ledger';
-  const archiveLastPb = foreignArchive && foreignArchive.lastRow && foreignArchive.lastRow.parsedBalances;
-  if (archiveLastPb) {
-    const hasArchiveVals = [
-      archiveLastPb.usd,
-      archiveLastPb.sar,
-      archiveLastPb.eur,
-      archiveLastPb.gold24k,
-      archiveLastPb.gold21k
-    ].some((v) => v !== null && v !== undefined && !isNaN(v));
-    if (hasArchiveVals) {
-      walletSource = 'archive_last_row';
-      walletBalances.USD = archiveLastPb.usd !== null && !isNaN(archiveLastPb.usd) ? archiveLastPb.usd : 0;
-      walletBalances.SAR = archiveLastPb.sar !== null && !isNaN(archiveLastPb.sar) ? archiveLastPb.sar : 0;
-      walletBalances.EUR = archiveLastPb.eur !== null && !isNaN(archiveLastPb.eur) ? archiveLastPb.eur : 0;
-      walletBalances.GOLD_24K = archiveLastPb.gold24k !== null && !isNaN(archiveLastPb.gold24k) ? archiveLastPb.gold24k : 0;
-      walletBalances.GOLD_21K = archiveLastPb.gold21k !== null && !isNaN(archiveLastPb.gold21k) ? archiveLastPb.gold21k : 0;
+  const visibleTx = vaultAllowed ? allTx : allTx.filter((t) => !isTxSensitiveFxOrGold_(t));
+  const visiblePeopleEntries = vaultAllowed
+    ? peopleEntries
+    : peopleEntries.filter((e) => String(e.currency || 'EGP').toUpperCase() === 'EGP');
+  const peopleSummary = buildPeopleSummaryList_(visiblePeopleEntries, dirMap, liveRates);
+  const peopleList = Array.from(new Set(peopleSummary.map((p) => p.person).filter(Boolean)));
+
+  // 3) Read Foreign Archive & FX History only when vault is allowed
+  let foreignArchive = null;
+  let walletSource = 'locked';
+  let wallets = [];
+  let totalPortfolioEgp = 0;
+  let sortedFxHistory = [];
+
+  if (vaultAllowed) {
+    foreignArchive = readForeignArchiveData_(ss);
+    const shFx = ss.getSheetByName(SHEET_NAMES.WALLETS);
+    const walletBalances = { USD: 0, SAR: 0, EUR: 0, GOLD_24K: 0, GOLD_21K: 0 };
+    const fxHistory = [];
+    if (shFx && shFx.getLastRow() >= 2) {
+      const rawFx = shFx.getRange(2, 1, shFx.getLastRow() - 1, 12).getValues();
+      for (let i = 0; i < rawFx.length; i++) {
+        const r = rawFx[i];
+        if (!r[0] && !r[3]) continue;
+        const cur = String(r[3] || '');
+        const amt = Number(r[4]) || 0;
+        const rt = Number(r[5]) || 1;
+        const cycle = String(r[10] || '');
+        const dt = normalizeDateStr_(r[1]);
+        if (cycle.indexOf('نشط') === 0 && walletBalances.hasOwnProperty(cur)) {
+          walletBalances[cur] += amt;
+        }
+        fxHistory.push({
+          id: String(r[0]),
+          date: dt,
+          op: String(r[2] || ''),
+          currency: cur,
+          amount: amt,
+          rate: rt,
+          egpValue: Math.round(amt * rt * 100) / 100,
+          rateSource: String(r[7] || ''),
+          cycle: cycle,
+          notes: String(r[11] || '')
+        });
+      }
     }
+
+    walletSource = 'fx_ledger';
+    const archiveLastPb = foreignArchive && foreignArchive.lastRow && foreignArchive.lastRow.parsedBalances;
+    if (archiveLastPb) {
+      const hasArchiveVals = [
+        archiveLastPb.usd,
+        archiveLastPb.sar,
+        archiveLastPb.eur,
+        archiveLastPb.gold24k,
+        archiveLastPb.gold21k
+      ].some((v) => v !== null && v !== undefined && !isNaN(v));
+      if (hasArchiveVals) {
+        walletSource = 'archive_last_row';
+        walletBalances.USD = archiveLastPb.usd !== null && !isNaN(archiveLastPb.usd) ? archiveLastPb.usd : 0;
+        walletBalances.SAR = archiveLastPb.sar !== null && !isNaN(archiveLastPb.sar) ? archiveLastPb.sar : 0;
+        walletBalances.EUR = archiveLastPb.eur !== null && !isNaN(archiveLastPb.eur) ? archiveLastPb.eur : 0;
+        walletBalances.GOLD_24K = archiveLastPb.gold24k !== null && !isNaN(archiveLastPb.gold24k) ? archiveLastPb.gold24k : 0;
+        walletBalances.GOLD_21K = archiveLastPb.gold21k !== null && !isNaN(archiveLastPb.gold21k) ? archiveLastPb.gold21k : 0;
+      }
+    }
+
+    wallets = Object.keys(walletBalances).map((cur) => {
+      const bal = Math.round(walletBalances[cur] * 100) / 100;
+      const rateObj = liveRates[cur] || { rate: 1, source: 'افتراضي', dateUsed: getTodayCairoStr_() };
+      const egpVal = Math.round(bal * rateObj.rate * 100) / 100;
+      totalPortfolioEgp += egpVal;
+      return {
+        currency: cur,
+        label: CURRENCY_META[cur].label,
+        unit: CURRENCY_META[cur].unit,
+        balance: bal,
+        liveRate: rateObj.rate,
+        rateSource: rateObj.source,
+        egpValue: egpVal
+      };
+    });
+
+    sortedFxHistory = fxHistory.slice().sort((a, b) => {
+      const aAct = String(a.cycle || '').indexOf('نشط') === 0 ? 0 : 1;
+      const bAct = String(b.cycle || '').indexOf('نشط') === 0 ? 0 : 1;
+      if (aAct !== bAct) return aAct - bAct;
+      return b.date.localeCompare(a.date);
+    }).slice(0, 80);
   }
 
-  let totalPortfolioEgp = 0;
-  const wallets = Object.keys(walletBalances).map((cur) => {
-    const bal = Math.round(walletBalances[cur] * 100) / 100;
-    const rateObj = liveRates[cur] || { rate: 1, source: 'افتراضي', dateUsed: getTodayCairoStr_() };
-    const egpVal = Math.round(bal * rateObj.rate * 100) / 100;
-    totalPortfolioEgp += egpVal;
-    return {
-      currency: cur,
-      label: CURRENCY_META[cur].label,
-      unit: CURRENCY_META[cur].unit,
-      balance: bal,
-      liveRate: rateObj.rate,
-      rateSource: rateObj.source,
-      egpValue: egpVal
-    };
-  });
+  const rawRules = loadLearnedRulesSafe_();
+  const visibleRules = (vaultAllowed ? rawRules : rawRules.filter((r) => !isTxSensitiveFxOrGold_(r))).slice(0, 100);
 
   const activeSheetUrl = ss.getUrl() || `https://docs.google.com/spreadsheets/d/${ss.getId()}/edit`;
   const origId = typeof ORIGINAL_SPREADSHEET_ID !== 'undefined' ? ORIGINAL_SPREADSHEET_ID : '1dWYokjW3QVkTUiPeuS-3W_AQB8fKpgxxzWrfQsPLCpA';
-  const originalSheetUrl = `https://docs.google.com/spreadsheets/d/${origId}/edit`;
-
-  const sortedFxHistory = fxHistory.slice().sort((a, b) => {
-    const aAct = String(a.cycle || '').indexOf('نشط') === 0 ? 0 : 1;
-    const bAct = String(b.cycle || '').indexOf('نشط') === 0 ? 0 : 1;
-    if (aAct !== bAct) return aAct - bAct;
-    return b.date.localeCompare(a.date);
-  }).slice(0, 80);
+  const originalSheetUrl = vaultAllowed ? `https://docs.google.com/spreadsheets/d/${origId}/edit` : '';
 
   const snap = {
     todayStr: getTodayCairoStr_(),
-    allTx: allTx,
-    peopleList: Object.keys(peopleMap),
+    stealthEnabled: stealthEnabled,
+    vaultLocked: !vaultAllowed,
+    hasVaultPasscode: Boolean(getVaultPasscode_()),
+    allTx: visibleTx,
+    peopleList: peopleList,
     peopleSummary: peopleSummary,
-    peopleEntries: peopleEntries.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 150),
+    peopleEntries: visiblePeopleEntries.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 150),
     wallets: wallets,
     walletSource: walletSource,
     totalPortfolioEgp: Math.round(totalPortfolioEgp * 100) / 100,
     fxHistory: sortedFxHistory,
     bankRates: bankRates,
     foreignArchive: foreignArchive,
-    learnedRules: loadLearnedRulesSafe_().slice(0, 100),
+    learnedRules: visibleRules,
     sheetUrls: {
       activeName: ss.getName() || 'حساباتي_المنصة_الذكية',
       activeUrl: activeSheetUrl,
-      originalName: 'حساباتى (الشيت الأصلي القديم)',
+      originalName: vaultAllowed ? 'حساباتى (الشيت الأصلي القديم)' : '',
       originalUrl: originalSheetUrl
     }
   };
@@ -665,10 +712,11 @@ function getRawAppSnapshot_(forceRefresh) {
 /**
  * جلب كافة بيانات الداشبورد والأشخاص والمحافظ للواجهة في استدعاء واحد فائق السرعة
  */
-function getDashboardAndAppData(filters) {
+function getDashboardAndAppData(filters, includeVault) {
   const f = filters || {};
-  const snap = getRawAppSnapshot_(Boolean(f.forceRefresh));
+  const snap = getRawAppSnapshot_(Boolean(f.forceRefresh), Boolean(includeVault));
   const allTx = snap.allTx || [];
+  const vaultLocked = Boolean(snap.vaultLocked);
 
   const startDate = f.startDate || '';
   const endDate = f.endDate || '';
@@ -738,18 +786,26 @@ function getDashboardAndAppData(filters) {
     .sort((a, b) => a.month.localeCompare(b.month))
     .slice(-12);
 
+  const publicCats = UNIFIED_CATEGORIES.filter((c) => c !== 'تغيير عملة' && c !== 'ذهب واستثمار');
+  const publicTypes = TX_TYPES.filter((t) => t !== 'تغيير عملة' && t !== 'ذهب واستثمار');
+
   return {
     ok: true,
     todayStr: snap.todayStr,
     hasGeminiKey: Boolean(getGeminiApiKey_()),
-    categories: UNIFIED_CATEGORIES,
+    stealthEnabled: Boolean(snap.stealthEnabled),
+    vaultLocked: vaultLocked,
+    hasVaultPasscode: Boolean(snap.hasVaultPasscode),
+    walletSource: snap.walletSource,
+    categories: vaultLocked ? publicCats : UNIFIED_CATEGORIES,
+    txTypes: vaultLocked ? publicTypes : TX_TYPES,
     peopleList: snap.peopleList,
-    currencies: Object.keys(CURRENCY_META),
+    currencies: vaultLocked ? ['EGP'] : Object.keys(CURRENCY_META),
     sheetUrls: snap.sheetUrls,
     kpis: {
       totalExpensesEgp: Math.round(totalExpensesEgp * 100) / 100,
       totalIncomeEgp: Math.round(totalIncomeEgp * 100) / 100,
-      totalGoldInvestEgp: Math.round(totalGoldInvestEgp * 100) / 100,
+      totalGoldInvestEgp: vaultLocked ? 0 : Math.round(totalGoldInvestEgp * 100) / 100,
       netEgp: Math.round((totalIncomeEgp - totalExpensesEgp) * 100) / 100,
       txCount: filtered.length
     },
@@ -853,7 +909,7 @@ function extractTxRowMeta_(r) {
 /**
  * تعديل معاملة موجودة بواسطة TX-ID مع تحديث القيد المرتبط في حسابات الأشخاص والأرصدة والعملات
  */
-function updateTransactionById(txId, raw) {
+function updateTransactionById(txId, raw, vaultPin) {
   if (!raw || !raw.amount || Number(raw.amount) <= 0) {
     return { ok: false, error: 'من فضلك أدخل مبلغاً صحيحاً أكبر من صفر.' };
   }
@@ -918,7 +974,7 @@ function updateTransactionById(txId, raw) {
           ok: true,
           updatedId: txId,
           message: `تم تحديث المعاملة ${txId} بنجاح ومزامنة الشيت.`,
-          freshData: getDashboardAndAppData({})
+          freshData: getDashboardAndAppData({}, isVaultAuthorized_(vaultPin))
         };
       }
     }
@@ -931,7 +987,7 @@ function updateTransactionById(txId, raw) {
 /**
  * حذف معاملة بواسطة ID (مع تنظيف أي قيد مرتبط في حسابات الأشخاص والأرصدة والعملات)
  */
-function deleteTransactionById(txId) {
+function deleteTransactionById(txId, vaultPin) {
   const lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
@@ -950,7 +1006,7 @@ function deleteTransactionById(txId) {
 
         SpreadsheetApp.flush();
         invalidateAppCache_();
-        return { ok: true, deletedId: txId, freshData: getDashboardAndAppData({}) };
+        return { ok: true, deletedId: txId, freshData: getDashboardAndAppData({}, isVaultAuthorized_(vaultPin)) };
       }
     }
     return { ok: false, error: 'ID غير موجود.' };
@@ -962,7 +1018,7 @@ function deleteTransactionById(txId) {
 /**
  * حذف حركة فردية من سجل حسابات الأشخاص بواسطة P-ID (مع حذف المعاملة المرتبطة إن وُجدت)
  */
-function deletePersonEntryById(pId) {
+function deletePersonEntryById(pId, vaultPin) {
   const lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
@@ -1017,7 +1073,7 @@ function deletePersonEntryById(pId) {
 
         SpreadsheetApp.flush();
         invalidateAppCache_();
-        return { ok: true, deletedId: pId, freshData: getDashboardAndAppData({}) };
+        return { ok: true, deletedId: pId, freshData: getDashboardAndAppData({}, isVaultAuthorized_(vaultPin)) };
       }
     }
     return { ok: false, error: 'رقم الحركة غير موجود في سجل الأشخاص.' };
@@ -1029,7 +1085,7 @@ function deletePersonEntryById(pId) {
 /**
  * تسوية حساب شخص بالكامل وإغلاق دورته الحالية
  */
-function settlePersonBalance(personName, note) {
+function settlePersonBalance(personName, note, vaultPin) {
   const ss = getTargetSpreadsheet_();
   const shPpl = ss.getSheetByName(SHEET_NAMES.PEOPLE);
   if (!shPpl || shPpl.getLastRow() < 2) return { ok: false };
@@ -1043,13 +1099,13 @@ function settlePersonBalance(personName, note) {
     }
   }
   invalidateAppCache_();
-  return { ok: true, settledCount: updated, person: personName, note: note || '', freshData: getDashboardAndAppData({}) };
+  return { ok: true, settledCount: updated, person: personName, note: note || '', freshData: getDashboardAndAppData({}, isVaultAuthorized_(vaultPin)) };
 }
 
 /**
  * تحديث أسعار الصرف لأي صفوف أجنبية بدون سعر صرف
  */
-function backfillMissingRatesInSheet() {
+function backfillMissingRatesInSheet(vaultPin) {
   const ss = getTargetSpreadsheet_();
   const shTx = ss.getSheetByName(SHEET_NAMES.TRANSACTIONS);
   if (!shTx || shTx.getLastRow() < 2) return { ok: true, updated: 0 };
@@ -1070,7 +1126,7 @@ function backfillMissingRatesInSheet() {
     }
   }
   invalidateAppCache_();
-  return { ok: true, updated: updated, freshData: getDashboardAndAppData({ forceRefresh: true }) };
+  return { ok: true, updated: updated, freshData: getDashboardAndAppData({ forceRefresh: true }, isVaultAuthorized_(vaultPin)) };
 }
 
 // =====================================================================
@@ -1162,7 +1218,7 @@ function ensurePersonInDirectory_(ss, personName, phone) {
   sh.getRange(r, 1, 1, 4).setValues([[name, cleanPhone, 'نشط', '']]);
 }
 
-function addPersonToDirectory(personName, phone) {
+function addPersonToDirectory(personName, phone, vaultPin) {
   const name = String(personName || '').trim();
   if (!name) return { ok: false, error: 'من فضلك اكتب اسم الشخص.' };
   const ss = getTargetSpreadsheet_();
@@ -1171,7 +1227,7 @@ function addPersonToDirectory(personName, phone) {
   ensurePersonInSummarySheet_(shPplSum, name);
   SpreadsheetApp.flush();
   invalidateAppCache_();
-  return { ok: true, person: name, phone: normalizeWhatsAppPhone_(phone), freshData: getDashboardAndAppData({}) };
+  return { ok: true, person: name, phone: normalizeWhatsAppPhone_(phone), freshData: getDashboardAndAppData({}, isVaultAuthorized_(vaultPin)) };
 }
 
 function savePersonPhone(personName, phone) {
@@ -1186,7 +1242,7 @@ function savePersonPhone(personName, phone) {
   return { ok: true, person: name, phone: cleanPhone };
 }
 
-function deletePersonFromDirectory(personName, deleteHistory) {
+function deletePersonFromDirectory(personName, deleteHistory, vaultPin) {
   const name = String(personName || '').trim();
   if (!name) return { ok: false, error: 'اسم الشخص غير محدد.' };
   const ss = getTargetSpreadsheet_();
@@ -1234,7 +1290,7 @@ function deletePersonFromDirectory(personName, deleteHistory) {
 
   SpreadsheetApp.flush();
   invalidateAppCache_();
-  return { ok: true, deletedPerson: name, deletedHistory: Boolean(deleteHistory), freshData: getDashboardAndAppData({}) };
+  return { ok: true, deletedPerson: name, deletedHistory: Boolean(deleteHistory), freshData: getDashboardAndAppData({}, isVaultAuthorized_(vaultPin)) };
 }
 
 // =====================================================================
@@ -1558,6 +1614,7 @@ function ensureForeignArchiveRebuiltV2_(ss) {
     const finalRows = CANONICAL_FOREIGN_ARCHIVE_ROWS_.concat(extraUserRows);
     formatForeignArchiveSheet_(shArch, finalRows);
     syncOpeningBalancesFromArchiveLastRow_(ss, '2026-11-26', false);
+    applyStealthSheetVisibility_(ss, isStealthVaultEnabled_());
     SpreadsheetApp.flush();
     invalidateAppCache_();
     props.setProperty('FOREIGN_ARCHIVE_REBUILD_V2', '1');
@@ -1566,7 +1623,7 @@ function ensureForeignArchiveRebuiltV2_(ss) {
   }
 }
 
-function syncForeignArchiveAndWalletsManually() {
+function syncForeignArchiveAndWalletsManually(vaultPin) {
   const lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
@@ -1583,13 +1640,14 @@ function syncForeignArchiveAndWalletsManually() {
       if (cleaned.length > 0) formatForeignArchiveSheet_(shArch, cleaned);
     }
     const last = syncOpeningBalancesFromArchiveLastRow_(ss, getTodayCairoStr_(), false);
+    applyStealthSheetVisibility_(ss, isStealthVaultEnabled_());
     SpreadsheetApp.flush();
     invalidateAppCache_();
     return {
       ok: true,
       lastRowDate: last ? last.date : '',
       message: 'تم إعادة تنسيق أرشيف الأجنبي ومزامنة الرصيد الافتتاحي من آخر صف بنجاح.',
-      freshData: getDashboardAndAppData({})
+      freshData: getDashboardAndAppData({}, isVaultAuthorized_(vaultPin))
     };
   } finally {
     lock.releaseLock();

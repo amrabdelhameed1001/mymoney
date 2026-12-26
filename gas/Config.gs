@@ -184,3 +184,51 @@ function setWebApiToken(token) {
   props.setProperty('WEB_API_TOKEN', clean);
   return { ok: true, hasToken: true };
 }
+
+function isStealthVaultEnabled_() {
+  try {
+    const val = PropertiesService.getScriptProperties().getProperty('STEALTH_VAULT_ENABLED');
+    return val !== '0';
+  } catch (e) {
+    return true;
+  }
+}
+
+function setStealthVaultEnabled(enabled) {
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty('STEALTH_VAULT_ENABLED', enabled ? '1' : '0');
+  return { ok: true, stealthEnabled: Boolean(enabled) };
+}
+
+function getVaultPasscode_() {
+  try {
+    return PropertiesService.getScriptProperties().getProperty('VAULT_PASSCODE') || '';
+  } catch (e) {
+    return '';
+  }
+}
+
+function setVaultPasscode_(pin) {
+  const clean = String(pin || '').trim();
+  const props = PropertiesService.getScriptProperties();
+  if (!clean) {
+    props.deleteProperty('VAULT_PASSCODE');
+    return { ok: true, hasVaultPasscode: false };
+  }
+  props.setProperty('VAULT_PASSCODE', clean);
+  return { ok: true, hasVaultPasscode: true };
+}
+
+function isVaultAuthorized_(vaultPin) {
+  if (!isStealthVaultEnabled_()) return true;
+  const saved = getVaultPasscode_();
+  return Boolean(saved && String(vaultPin || '').trim() === saved);
+}
+
+function isTxSensitiveFxOrGold_(tx) {
+  if (!tx) return false;
+  const cur = String(tx.currency || 'EGP').toUpperCase().trim();
+  const tp = String(tx.type || '').trim();
+  const cat = String(tx.category || '').trim();
+  return cur !== 'EGP' || tp === 'تغيير عملة' || tp === 'ذهب واستثمار' || cat === 'تغيير عملة' || cat === 'ذهب واستثمار';
+}

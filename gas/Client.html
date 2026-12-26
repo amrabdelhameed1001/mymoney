@@ -2,9 +2,15 @@
   let APP_STATE = {
     todayStr: '',
     categories: [],
+    txTypes: ['مصروف', 'إيراد', 'أشخاص'],
     peopleList: [],
-    currencies: [],
+    currencies: ['EGP'],
     hasGeminiKey: false,
+    stealthEnabled: true,
+    vaultLocked: true,
+    vaultUnlocked: false,
+    hasVaultPasscode: false,
+    vaultPin: '',
     allTransactions: [],
     sheetUrls: null,
     drafts: [],
@@ -20,10 +26,14 @@
   let filterTimer = null;
   let currentReceiptPayload = null;
   let isFlushingOfflineQueue = false;
+  let brandTapTimestamps = [];
+  let vaultIdleTimer = null;
+  let vaultModalMode = 'unlock';
+  let vaultHiddenSince = 0;
 
   const LS_GAS_URL = 'mymoney_gas_url_v1';
   const LS_TOKEN = 'mymoney_web_token_v1';
-  const LS_SNAP_CACHE = 'mymoney_cached_snap_v2';
+  const LS_SNAP_CACHE = 'mymoney_cached_snap_v3';
   const LS_OFFLINE_QUEUE = 'mymoney_offline_queue_v1';
   const LS_OFFLINE_MEDIA = 'mymoney_offline_media_v1';
 
@@ -107,9 +117,12 @@
   }
 
   window.addEventListener('DOMContentLoaded', () => {
+    try { localStorage.removeItem('mymoney_cached_snap_v2'); } catch (e) {}
     registerOfflineServiceWorker();
     initOfflineSyncHooks();
     initReceiptDragAndPaste();
+    initVaultSecretHooks();
+    renderVoiceSampleChips();
     const isGas = isGasEnvironment();
     if (isGas && window.__TRUSTED_HOST__) {
       showMainApp(false);
@@ -360,7 +373,7 @@
       }
 
       const item = current[0];
-      return callBackend('apiSaveTransactions', [item.drafts])
+      return callBackend('apiSaveTransactions', withVaultPinArgs_([item.drafts]))
         .then((res) => {
           if (res && res.ok) {
             syncedCount++;
@@ -438,9 +451,375 @@
   }
 
   function logoutExternalApp() {
+    lockVaultNow(true);
     localStorage.removeItem(LS_TOKEN);
     localStorage.removeItem(LS_SNAP_CACHE);
     showAuthGate('تم تسجيل الخروج من هذا الجهاز.');
+  }
+
+  function isVaultPublicHidden_() {
+    return Boolean(APP_STATE.stealthEnabled && !APP_STATE.vaultUnlocked);
+  }
+
+  function withVaultPinArgs_(baseArgs) {
+    const arr = Array.isArray(baseArgs) ? baseArgs.slice() : [];
+    if (APP_STATE.vaultUnlocked && APP_STATE.vaultPin) {
+      arr.push(APP_STATE.vaultPin);
+    }
+    return arr;
+  }
+
+  function renderVoiceSampleChips() {
+    const wrap = document.getElementById('voiceSampleChips');
+    if (!wrap) return;
+    const hidden = isVaultPublicHidden_();
+    const samples = hidden
+      ? [
+          ['صرفت 500 جنيه فواكه النهاردة', 'صرفت 500 جنيه فواكه النهاردة'],
+          ['جبت فطار بـ 65 جنيه ومواصلات الكلية بـ 40 جنيه إمبارح', 'فطار 65 ومواصلات 40 إمبارح'],
+          ['جالي شغل فريلانس 3000 جنيه النهاردة', 'جالي شغل فريلانس 3000 جنيه'],
+          ['أخدت من الحاج 2000 جنيه إمبارح', 'أخدت من الحاج 2000 جنيه إمبارح'],
+          ['اديت أحمد 500 جنيه سلفة', 'اديت أحمد 500 جنيه سلفة'],
+          ['الحاج دفع عني 400 جنيه فاتورة', 'الحاج دفع عني 400 جنيه فاتورة']
+        ]
+      : [
+          ['صرفت 500 جنيه فواكه النهاردة', 'صرفت 500 جنيه فواكه النهاردة'],
+          ['جبت فطار بـ 65 جنيه ومواصلات الكلية بـ 40 جنيه إمبارح', 'فطار 65 ومواصلات 40 إمبارح'],
+          ['جالي راتب مؤشرات 5000 ريال النهاردة', 'جالي راتب مؤشرات 5000 ريال'],
+          ['أخدت من الحاج 2000 جنيه إمبارح', 'أخدت من الحاج 2000 جنيه إمبارح'],
+          ['اديت أحمد 500 دولار سلفة', 'اديت أحمد 500 دولار سلفة'],
+          ['غيرت 500 ريال بـ 7200 جنيه', 'غيرت 500 ريال بـ 7200 جنيه'],
+          ['اشتريت سبيكة دهب 5 جرام', 'اشتريت سبيكة دهب 5 جرام']
+        ];
+    wrap.innerHTML = samples.map((s) =>
+      `<button class="chip" onclick="useSample('${esc(s[0])}')">${esc(s[1])}</button>`
+    ).join('');
+  }
+
+  function clearVaultDom_() {
+    ['walletsGrid', 'egyptBanksGrid', 'bankCalcResult', 'fxHistoryBody', 'foreignArchiveBody', 'bankPortfolioCompareBar', 'workPendingLinesBox', 'handSnapshotLinesBox'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = '';
+    });
+    ['calcUsdAmt', 'calcSarAmt', 'calcEurAmt'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    });
+    const tot = document.getElementById('totalPortfolioVal');
+    if (tot) tot.textContent = '0 EGP';
+    ['archiveLastRowCard', 'walletSourceBanner'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.style.display = 'none';
+    });
+  }
+
+  function syncStealthVisibilityUI() {
+    const showVaultTab = !APP_STATE.stealthEnabled || APP_STATE.vaultUnlocked;
+    const navW = document.getElementById('navWalletsBtn');
+    const mnavW = document.getElementById('mnavWalletsBtn');
+    const lockBtn = document.getElementById('vaultLockTopBtn');
+    const origCard = document.getElementById('originalSheetCard');
+    const curField = document.getElementById('fltCurrencyField');
+    const ctrlBar = document.getElementById('vaultControlsBar');
+    const lockNowBtn = document.getElementById('btnVaultLockNow');
+    const revBtn = document.getElementById('btnVaultRevertStealth');
+    const enBtn = document.getElementById('btnVaultEnableStealth');
+    const ctrlStatus = document.getElementById('vaultControlsStatus');
+    const subEl = document.getElementById('engineSubtitle');
+    const kpiGoldLabel = document.getElementById('kpiGoldLabel');
+
+    if (navW) navW.style.display = showVaultTab ? 'inline-flex' : 'none';
+    if (mnavW) mnavW.style.display = showVaultTab ? 'flex' : 'none';
+    if (lockBtn) lockBtn.style.display = (APP_STATE.stealthEnabled && APP_STATE.vaultUnlocked) ? 'inline-flex' : 'none';
+    if (origCard) origCard.style.display = showVaultTab ? 'block' : 'none';
+    if (curField) curField.style.display = (showVaultTab && (APP_STATE.currencies || []).length > 1) ? 'flex' : 'none';
+
+    if (ctrlBar) {
+      if (APP_STATE.stealthEnabled) {
+        ctrlBar.style.display = showVaultTab ? 'flex' : 'none';
+        if (ctrlStatus) ctrlStatus.textContent = '🔓 المنطقة الخاصة مفتوحة (مؤقتة بالذاكرة فقط)';
+        if (lockNowBtn) lockNowBtn.style.display = 'inline-flex';
+        if (revBtn) revBtn.style.display = 'inline-flex';
+        if (enBtn) enBtn.style.display = 'none';
+      } else {
+        ctrlBar.style.display = 'flex';
+        if (ctrlStatus) ctrlStatus.textContent = '👁️ وضع الإخفاء غير مفعّل حالياً (التبويب ظاهر للجميع)';
+        if (lockNowBtn) lockNowBtn.style.display = 'none';
+        if (revBtn) revBtn.style.display = 'none';
+        if (enBtn) enBtn.style.display = 'inline-flex';
+      }
+    }
+
+    if (subEl) {
+      subEl.textContent = showVaultTab
+        ? 'إدخال صوتي ذكي • متعدد العملات • يعمل من الموبايل واللابتوب'
+        : 'إدخال صوتي ذكي • تصنيف تلقائي • يعمل من الموبايل واللابتوب';
+    }
+    if (kpiGoldLabel) {
+      kpiGoldLabel.textContent = showVaultTab ? 'الذهب والاستثمار / عدد العمليات' : 'إجمالي العمليات المسجلة';
+    }
+
+    if (!showVaultTab) {
+      clearVaultDom_();
+      const walletsSec = document.getElementById('tab-wallets');
+      if (walletsSec && walletsSec.classList.contains('active')) {
+        switchTab('voice');
+      }
+    }
+    renderVoiceSampleChips();
+  }
+
+  function resetVaultIdleTimer_() {
+    if (vaultIdleTimer) {
+      clearTimeout(vaultIdleTimer);
+      vaultIdleTimer = null;
+    }
+    if (APP_STATE.stealthEnabled && APP_STATE.vaultUnlocked) {
+      vaultIdleTimer = setTimeout(() => {
+        lockVaultNow(true);
+        showToast('🔒 تم قفل المنطقة الخاصة تلقائياً لعدم النشاط', '');
+      }, 5 * 60 * 1000);
+    }
+  }
+
+  function initVaultSecretHooks() {
+    document.addEventListener('keydown', (e) => {
+      if (e.ctrlKey && e.altKey && (e.code === 'KeyM' || String(e.key || '').toLowerCase() === 'm')) {
+        e.preventDefault();
+        openVaultAccessFlow();
+        return;
+      }
+      resetVaultIdleTimer_();
+    });
+    ['click', 'touchstart'].forEach((ev) => {
+      document.addEventListener(ev, resetVaultIdleTimer_, { passive: true });
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!APP_STATE.stealthEnabled || !APP_STATE.vaultUnlocked) return;
+      if (document.hidden) {
+        vaultHiddenSince = Date.now();
+      } else if (vaultHiddenSince && Date.now() - vaultHiddenSince > 60000) {
+        lockVaultNow(true);
+        showToast('🔒 تم قفل المنطقة الخاصة تلقائياً بعد ترك الصفحة', '');
+      }
+    });
+  }
+
+  function handleSecretBrandTap() {
+    const now = Date.now();
+    brandTapTimestamps = brandTapTimestamps.filter((t) => now - t < 2600);
+    brandTapTimestamps.push(now);
+    if (brandTapTimestamps.length >= 6) {
+      brandTapTimestamps = [];
+      openVaultAccessFlow();
+    }
+  }
+
+  function openVaultAccessFlow() {
+    if (!APP_STATE.stealthEnabled || APP_STATE.vaultUnlocked) {
+      switchTab('wallets');
+      return;
+    }
+    if (isDeviceOffline()) {
+      showToast('🟠 فتح المنطقة الخاصة يتطلب اتصالاً بالإنترنت للتحقق من الخادم', 'error');
+      return;
+    }
+    openVaultModal(APP_STATE.hasVaultPasscode ? 'unlock' : 'setup');
+  }
+
+  function openChangeVaultPinModal() {
+    openVaultModal(APP_STATE.hasVaultPasscode ? 'change' : 'setup');
+  }
+
+  function openVaultModal(mode) {
+    vaultModalMode = mode || 'unlock';
+    const modal = document.getElementById('vaultUnlockModal');
+    const title = document.getElementById('vaultModalTitle');
+    const desc = document.getElementById('vaultModalDesc');
+    const unlockBox = document.getElementById('vaultUnlockFields');
+    const setupBox = document.getElementById('vaultSetupFields');
+    const curRow = document.getElementById('vaultCurrentPinRow');
+    const errEl = document.getElementById('vaultModalError');
+    const btn = document.getElementById('btnVaultSubmit');
+
+    if (errEl) errEl.textContent = '';
+    ['vaultPinInput', 'vaultCurrentPinInput', 'vaultNewPinInput', 'vaultConfirmPinInput'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    });
+
+    if (vaultModalMode === 'unlock') {
+      if (title) title.textContent = '🔐 دخول المنطقة الخاصة';
+      if (desc) desc.textContent = 'أدخل الرمز السري لفتح القسم المخفي (لا يُحفظ على الجهاز ويزول عند الإغلاق).';
+      if (unlockBox) unlockBox.style.display = 'block';
+      if (setupBox) setupBox.style.display = 'none';
+      if (btn) btn.textContent = '🔓 فتح';
+    } else if (vaultModalMode === 'setup') {
+      if (title) title.textContent = '🛡️ إعداد رمز المنطقة الخاصة لأول مرة';
+      if (desc) desc.textContent = 'اختر رمزاً سرياً جديداً مستقلاً لقفل العملات والذهب والحاسبة والأرشيف.';
+      if (unlockBox) unlockBox.style.display = 'none';
+      if (setupBox) setupBox.style.display = 'block';
+      if (curRow) curRow.style.display = 'none';
+      if (btn) btn.textContent = '💾 حفظ الرمز وفتح';
+    } else {
+      if (title) title.textContent = '🔑 تغيير رمز المنطقة الخاصة';
+      if (desc) desc.textContent = 'أدخل الرمز الحالي ثم الرمز الجديد لحفظه في السحابة.';
+      if (unlockBox) unlockBox.style.display = 'none';
+      if (setupBox) setupBox.style.display = 'block';
+      if (curRow) curRow.style.display = 'block';
+      if (btn) btn.textContent = '💾 تحديث الرمز';
+    }
+
+    if (modal) modal.style.display = 'flex';
+    const focusId = vaultModalMode === 'unlock' ? 'vaultPinInput' : (vaultModalMode === 'change' ? 'vaultCurrentPinInput' : 'vaultNewPinInput');
+    const focusEl = document.getElementById(focusId);
+    if (focusEl) setTimeout(() => focusEl.focus(), 50);
+  }
+
+  function closeVaultModal() {
+    const modal = document.getElementById('vaultUnlockModal');
+    if (modal) modal.style.display = 'none';
+  }
+
+  function submitVaultModal() {
+    const errEl = document.getElementById('vaultModalError');
+    const btn = document.getElementById('btnVaultSubmit');
+    if (errEl) errEl.textContent = '';
+
+    if (vaultModalMode === 'unlock') {
+      const pin = (document.getElementById('vaultPinInput').value || '').trim();
+      if (!pin) {
+        if (errEl) errEl.textContent = 'أدخل الرمز السري أولاً.';
+        return;
+      }
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ جاري التحقق...'; }
+      callBackend('apiUnlockVault', [pin, false])
+        .then((res) => {
+          if (btn) { btn.disabled = false; btn.textContent = '🔓 فتح'; }
+          if (res && res.needsSetup) {
+            openVaultModal('setup');
+            return;
+          }
+          if (!res || !res.ok || !res.data) {
+            if (errEl) errEl.textContent = (res && res.error) || 'الرمز غير صحيح.';
+            return;
+          }
+          APP_STATE.vaultUnlocked = true;
+          APP_STATE.vaultPin = pin;
+          closeVaultModal();
+          applyServerDataSnapshot(res.data, false, false);
+          switchTab('wallets');
+          resetVaultIdleTimer_();
+          showToast('🔓 تم فتح المنطقة الخاصة مؤقتاً في الذاكرة', 'success');
+        })
+        .catch((err) => {
+          if (btn) { btn.disabled = false; btn.textContent = '🔓 فتح'; }
+          if (errEl) errEl.textContent = err.message;
+        });
+      return;
+    }
+
+    const curPin = vaultModalMode === 'change' ? (document.getElementById('vaultCurrentPinInput').value || '').trim() : '';
+    const newPin = (document.getElementById('vaultNewPinInput').value || '').trim();
+    const confPin = (document.getElementById('vaultConfirmPinInput').value || '').trim();
+    if (vaultModalMode === 'change' && !curPin) {
+      if (errEl) errEl.textContent = 'أدخل الرمز الحالي.';
+      return;
+    }
+    if (newPin.length < 4) {
+      if (errEl) errEl.textContent = 'الرمز الجديد يجب أن يكون 4 أحرف/أرقام على الأقل.';
+      return;
+    }
+    if (newPin !== confPin) {
+      if (errEl) errEl.textContent = 'تأكيد الرمز غير متطابق.';
+      return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ جاري الحفظ...'; }
+    callBackend('apiSetVaultPasscode', [curPin, newPin])
+      .then((res) => {
+        if (btn) { btn.disabled = false; btn.textContent = '💾 حفظ'; }
+        if (!res || !res.ok) {
+          if (errEl) errEl.textContent = (res && res.error) || 'تعذر حفظ الرمز.';
+          return;
+        }
+        APP_STATE.hasVaultPasscode = true;
+        APP_STATE.vaultUnlocked = true;
+        APP_STATE.vaultPin = newPin;
+        closeVaultModal();
+        if (res.data) applyServerDataSnapshot(res.data, false, false);
+        switchTab('wallets');
+        resetVaultIdleTimer_();
+        showToast('✅ تم حفظ الرمز وفتح المنطقة الخاصة!', 'success');
+      })
+      .catch((err) => {
+        if (btn) { btn.disabled = false; btn.textContent = '💾 حفظ'; }
+        if (errEl) errEl.textContent = err.message;
+      });
+  }
+
+  function lockVaultNow(silent) {
+    APP_STATE.vaultUnlocked = false;
+    APP_STATE.vaultLocked = true;
+    APP_STATE.vaultPin = '';
+    if (vaultIdleTimer) {
+      clearTimeout(vaultIdleTimer);
+      vaultIdleTimer = null;
+    }
+    clearVaultDom_();
+    if (!APP_STATE.stealthEnabled) {
+      syncStealthVisibilityUI();
+      return;
+    }
+    const hadCache = hydrateCachedSnapshotIfPresent();
+    if (!hadCache && APP_STATE.data) {
+      APP_STATE.data.wallets = [];
+      APP_STATE.data.fxHistory = [];
+      APP_STATE.data.foreignArchive = null;
+      APP_STATE.data.bankRates = null;
+      APP_STATE.data.vaultLocked = true;
+      syncStealthVisibilityUI();
+    }
+    if (!isDeviceOffline()) {
+      refreshAllData(false, false);
+    }
+    if (!silent) {
+      showToast('🔒 تم قفل وإخفاء المنطقة الخاصة', '');
+    }
+  }
+
+  function revertStealthModeFromUI() {
+    if (!confirm('↩️ هل تريد التراجع عن الإخفاء وإظهار تبويب «العملات والذهب» والحاسبة وأوراق الشيت للجميع؟')) return;
+    callBackend('apiSetStealthMode', [false, APP_STATE.vaultPin || ''])
+      .then((res) => {
+        if (!res || !res.ok) {
+          showToast((res && res.error) || 'تعذر التراجع عن الإخفاء', 'error');
+          return;
+        }
+        APP_STATE.stealthEnabled = false;
+        showToast('✅ تم إظهار العملات والذهب والأوراق بالكامل', 'success');
+        if (res.freshData) applyServerDataSnapshot(res.freshData, false, false);
+        else refreshAllData(false, true);
+      })
+      .catch((err) => showToast('خطأ: ' + err.message, 'error'));
+  }
+
+  function enableStealthModeFromUI() {
+    if (!APP_STATE.hasVaultPasscode) {
+      showToast('قم بتعيين رمز المنطقة الخاصة أولاً قبل التفعيل', 'error');
+      openVaultModal('setup');
+      return;
+    }
+    callBackend('apiSetStealthMode', [true, APP_STATE.vaultPin || ''])
+      .then((res) => {
+        if (!res || !res.ok) {
+          showToast((res && res.error) || 'تعذر التفعيل', 'error');
+          return;
+        }
+        APP_STATE.stealthEnabled = true;
+        showToast('🕵️ تم تفعيل الإخفاء الكامل وإخفاء أوراق الشيت', 'success');
+        if (res.freshData) applyServerDataSnapshot(res.freshData, false, false);
+      })
+      .catch((err) => showToast('خطأ: ' + err.message, 'error'));
   }
 
   function setSyncBadge(txt) {
@@ -454,6 +833,10 @@
       if (!raw) return false;
       const parsed = JSON.parse(raw);
       if (parsed && parsed.ok) {
+        if (parsed.stealthEnabled !== false && !parsed.vaultLocked) {
+          localStorage.removeItem(LS_SNAP_CACHE);
+          return false;
+        }
         applyServerDataSnapshot(parsed, true, true);
         return true;
       }
@@ -466,9 +849,19 @@
     APP_STATE.data = res;
     APP_STATE.todayStr = res.todayStr;
     APP_STATE.categories = res.categories || [];
+    APP_STATE.txTypes = res.txTypes || ['مصروف', 'إيراد', 'أشخاص'];
     APP_STATE.peopleList = res.peopleList || [];
-    APP_STATE.currencies = res.currencies || ['EGP', 'USD', 'SAR', 'EUR', 'GOLD_24K', 'GOLD_21K'];
+    APP_STATE.currencies = res.currencies || ['EGP'];
     APP_STATE.hasGeminiKey = Boolean(res.hasGeminiKey);
+    if (typeof res.stealthEnabled === 'boolean') APP_STATE.stealthEnabled = res.stealthEnabled;
+    if (typeof res.hasVaultPasscode === 'boolean') APP_STATE.hasVaultPasscode = res.hasVaultPasscode;
+    APP_STATE.vaultLocked = Boolean(res.vaultLocked);
+    if (APP_STATE.vaultLocked && APP_STATE.stealthEnabled) {
+      APP_STATE.vaultUnlocked = false;
+    } else if (!APP_STATE.vaultLocked) {
+      APP_STATE.vaultUnlocked = true;
+    }
+
     if (Array.isArray(res.allTransactions)) {
       APP_STATE.allTransactions = res.allTransactions;
     } else if (Array.isArray(res.transactions) && APP_STATE.allTransactions.length === 0) {
@@ -484,14 +877,18 @@
     const aiBtn = document.getElementById('btnAnalyzeAi');
     if (aiBtn) aiBtn.style.display = res.hasGeminiKey ? 'inline-flex' : 'none';
 
+    syncStealthVisibilityUI();
     populateFilterSelects(Boolean(initPeriod));
     if (initPeriod) {
       setQuickPeriod('all', true);
     }
     if (!fromCache) {
-      try {
-        localStorage.setItem(LS_SNAP_CACHE, JSON.stringify(res));
-      } catch (e) {}
+      const canCachePublic = !res.stealthEnabled || res.vaultLocked === true;
+      if (canCachePublic) {
+        try {
+          localStorage.setItem(LS_SNAP_CACHE, JSON.stringify(res));
+        } catch (e) {}
+      }
       setSyncBadge('');
     }
     // Re-apply active local filters if user already filtered dashboard
@@ -500,7 +897,9 @@
       applyDashboardFilters();
       renderPeopleCards(res.peopleSummary || []);
       renderPeopleLedgerTable();
-      renderWalletsView(res.wallets || [], res.totalPortfolioEgp || 0, res.fxHistory || [], res.foreignArchive || null, res.bankRates || null);
+      if (!isVaultPublicHidden_()) {
+        renderWalletsView(res.wallets || [], res.totalPortfolioEgp || 0, res.fxHistory || [], res.foreignArchive || null, res.bankRates || null);
+      }
       renderLearnedRules(res.learnedRules || []);
     } else {
       renderAllViews(res);
@@ -515,6 +914,10 @@
   }
 
   function switchTab(tabId) {
+    if (tabId === 'wallets' && isVaultPublicHidden_()) {
+      openVaultAccessFlow();
+      return;
+    }
     document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
     document.getElementById('tab-' + tabId).classList.add('active');
 
@@ -532,7 +935,7 @@
     }
 
     const reqFilters = forceRefresh ? { forceRefresh: true } : {};
-    callBackend('apiGetInitialData', [reqFilters])
+    callBackend('apiGetInitialData', withVaultPinArgs_([reqFilters]))
       .then((res) => {
         if (!res || !res.ok) {
           setSyncBadge('');
@@ -560,6 +963,15 @@
   }
 
   function populateFilterSelects(resetSelection) {
+    const typeSel = document.getElementById('fltType');
+    if (typeSel) {
+      const prevType = resetSelection ? 'الكل' : (typeSel.value || 'الكل');
+      const types = APP_STATE.txTypes && APP_STATE.txTypes.length ? APP_STATE.txTypes : ['مصروف', 'إيراد', 'أشخاص'];
+      typeSel.innerHTML = '<option value="الكل">الكل</option>' +
+        types.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('');
+      typeSel.value = types.indexOf(prevType) >= 0 ? prevType : 'الكل';
+    }
+
     const catSel = document.getElementById('fltCategory');
     const prevCat = resetSelection ? 'الكل' : (catSel.value || 'الكل');
     catSel.innerHTML = '<option value="الكل">الكل</option>' +
@@ -570,7 +982,7 @@
     const prevCur = resetSelection ? 'الكل' : (curSel.value || 'الكل');
     curSel.innerHTML = '<option value="الكل">الكل</option>' +
       APP_STATE.currencies.map((c) => `<option value="${esc(c)}">${esc(CURRENCY_LABELS[c] || c)}</option>`).join('');
-    curSel.value = prevCur;
+    curSel.value = APP_STATE.currencies.indexOf(prevCur) >= 0 ? prevCur : 'الكل';
 
     const pplSel = document.getElementById('fltPerson');
     const pplLedgerSel = document.getElementById('pplFilterSelect');
@@ -705,7 +1117,9 @@
     document.getElementById('kpiExp').textContent = fmtNum(Math.round(totalExpensesEgp * 100) / 100) + ' EGP';
     document.getElementById('kpiInc').textContent = fmtNum(Math.round(totalIncomeEgp * 100) / 100) + ' EGP';
     document.getElementById('kpiNet').textContent = fmtNum(Math.round((totalIncomeEgp - totalExpensesEgp) * 100) / 100) + ' EGP';
-    document.getElementById('kpiGold').textContent = `${fmtNum(Math.round(totalGoldInvestEgp * 100) / 100)} EGP (${filtered.length})`;
+    document.getElementById('kpiGold').textContent = isVaultPublicHidden_()
+      ? `${filtered.length} معاملة`
+      : `${fmtNum(Math.round(totalGoldInvestEgp * 100) / 100)} EGP (${filtered.length})`;
 
     renderCategoryBars(categoryBreakdown);
     renderMonthlyChart(monthlyTrend);
@@ -1324,14 +1738,21 @@
     container.innerHTML = APP_STATE.drafts.map((d, idx) => {
       const isForeign = d.currency !== 'EGP';
       const showPerson = d.type === 'أشخاص' || d.linkToPersonDebt || Boolean(d.person);
+      const hiddenVault = isVaultPublicHidden_();
 
-      const typeOpts = ['مصروف', 'إيراد', 'أشخاص', 'تغيير عملة', 'ذهب واستثمار']
+      const allowedTypes = hiddenVault && d.type !== 'تغيير عملة' && d.type !== 'ذهب واستثمار'
+        ? ['مصروف', 'إيراد', 'أشخاص']
+        : ['مصروف', 'إيراد', 'أشخاص', 'تغيير عملة', 'ذهب واستثمار'];
+      const typeOpts = allowedTypes
         .map((t) => `<option value="${t}" ${d.type === t ? 'selected' : ''}>${t}</option>`).join('');
 
       const catOpts = (APP_STATE.categories.length ? APP_STATE.categories : ['أخرى'])
         .map((c) => `<option value="${esc(c)}" ${d.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('');
 
-      const curOpts = Object.keys(CURRENCY_LABELS)
+      const allowedCurs = hiddenVault && d.currency === 'EGP'
+        ? ['EGP']
+        : Object.keys(CURRENCY_LABELS);
+      const curOpts = allowedCurs
         .map((c) => `<option value="${c}" ${d.currency === c ? 'selected' : ''}>${CURRENCY_LABELS[c]}</option>`).join('');
 
       const pplList = Array.from(new Set([...(APP_STATE.peopleList || []), d.person].filter(Boolean)));
@@ -1362,7 +1783,7 @@
               <input type="number" step="any" value="${d.amount}" oninput="updateDraftAmount(${idx}, this.value)" dir="ltr" />
             </div>
             <div class="field">
-              <label>العملة / الذهب</label>
+              <label>${hiddenVault ? 'العملة' : 'العملة / الذهب'}</label>
               <select onchange="updateDraftCurrencyOrDate(${idx}, 'currency', this.value)">${curOpts}</select>
             </div>
             <div class="field">
@@ -1621,7 +2042,7 @@
     btn.disabled = true;
     btn.textContent = '⏳ جاري الحفظ في الشيت...';
     const pendingSnapshot = JSON.parse(JSON.stringify(APP_STATE.drafts));
-    callBackend('apiSaveTransactions', [pendingSnapshot])
+    callBackend('apiSaveTransactions', withVaultPinArgs_([pendingSnapshot]))
       .then((res) => {
         btn.disabled = false;
         btn.textContent = '✅ اعتماد وحفظ في جوجل شيت';
@@ -1670,14 +2091,20 @@
     document.getElementById('kpiExp').textContent = fmtNum(res.kpis.totalExpensesEgp) + ' EGP';
     document.getElementById('kpiInc').textContent = fmtNum(res.kpis.totalIncomeEgp) + ' EGP';
     document.getElementById('kpiNet').textContent = fmtNum(res.kpis.netEgp) + ' EGP';
-    document.getElementById('kpiGold').textContent = `${fmtNum(res.kpis.totalGoldInvestEgp)} EGP (${res.kpis.txCount})`;
+    document.getElementById('kpiGold').textContent = isVaultPublicHidden_()
+      ? `${res.kpis.txCount} معاملة`
+      : `${fmtNum(res.kpis.totalGoldInvestEgp)} EGP (${res.kpis.txCount})`;
 
     renderCategoryBars(res.categoryBreakdown || []);
     renderMonthlyChart(res.monthlyTrend || []);
     renderDashboardTable(res.transactions || []);
     renderPeopleCards(res.peopleSummary || []);
     renderPeopleLedgerTable();
-    renderWalletsView(res.wallets || [], res.totalPortfolioEgp || 0, res.fxHistory || [], res.foreignArchive || null, res.bankRates || null);
+    if (!isVaultPublicHidden_()) {
+      renderWalletsView(res.wallets || [], res.totalPortfolioEgp || 0, res.fxHistory || [], res.foreignArchive || null, res.bankRates || null);
+    } else {
+      clearVaultDom_();
+    }
     renderLearnedRules(res.learnedRules || []);
   }
 
@@ -1798,19 +2225,31 @@
     activeEditTxId = tx.id;
     document.getElementById('editTxIdBadge').textContent = tx.id;
 
+    const hiddenVault = isVaultPublicHidden_();
+    const typeSel = document.getElementById('editTxType');
+    const allowedTypes = hiddenVault && tx.type !== 'تغيير عملة' && tx.type !== 'ذهب واستثمار'
+      ? ['مصروف', 'إيراد', 'أشخاص']
+      : ['مصروف', 'إيراد', 'أشخاص', 'تغيير عملة', 'ذهب واستثمار'];
+    typeSel.innerHTML = allowedTypes.map((t) => `<option value="${t}">${t}</option>`).join('');
+
     const catSel = document.getElementById('editTxCategory');
     const cats = APP_STATE.categories.length ? APP_STATE.categories : ['أخرى'];
     catSel.innerHTML = cats.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
 
     const curSel = document.getElementById('editTxCurrency');
-    curSel.innerHTML = Object.keys(CURRENCY_LABELS).map((c) => `<option value="${c}">${CURRENCY_LABELS[c]}</option>`).join('');
+    const allowedCurs = hiddenVault && (!tx.currency || tx.currency === 'EGP')
+      ? ['EGP']
+      : Object.keys(CURRENCY_LABELS);
+    curSel.innerHTML = allowedCurs.map((c) => `<option value="${c}">${CURRENCY_LABELS[c]}</option>`).join('');
+    const curLbl = document.getElementById('editTxCurLabel');
+    if (curLbl) curLbl.textContent = hiddenVault && (!tx.currency || tx.currency === 'EGP') ? 'العملة' : 'العملة / الذهب';
 
     const pplSel = document.getElementById('editTxPerson');
     const pplList = Array.from(new Set([...(APP_STATE.peopleList || []), tx.person].filter(Boolean)));
     pplSel.innerHTML = '<option value="">-- بدون شخص --</option>' +
       pplList.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('');
 
-    document.getElementById('editTxType').value = tx.type || 'مصروف';
+    typeSel.value = tx.type || 'مصروف';
     document.getElementById('editTxItem').value = String(tx.item || '').replace(/\s*⏳\s*$/, '');
     catSel.value = cats.indexOf(tx.category) >= 0 ? tx.category : 'أخرى';
     document.getElementById('editTxAmount').value = tx.amount || 0;
@@ -1978,7 +2417,7 @@
     const btn = document.getElementById('btnSubmitEditTx');
     btn.disabled = true;
     btn.textContent = '⏳ جاري الحفظ...';
-    callBackend('apiUpdateTransaction', [activeEditTxId, payload])
+    callBackend('apiUpdateTransaction', withVaultPinArgs_([activeEditTxId, payload]))
       .then((res) => {
         btn.disabled = false;
         btn.textContent = '💾 حفظ التعديلات';
@@ -2004,7 +2443,7 @@
       return;
     }
     if (!confirm(`هل تريد حذف المعاملة ${txId} نهائياً؟`)) return;
-    callBackend('apiDeleteTransaction', [txId])
+    callBackend('apiDeleteTransaction', withVaultPinArgs_([txId]))
       .then((res) => {
         if (res && res.ok) {
           showToast('تم حذف المعاملة ' + txId, 'success');
@@ -2034,7 +2473,7 @@
       showToast('من فضلك أدخل اسم الشخص', 'error');
       return;
     }
-    callBackend('apiAddPerson', [name, phone])
+    callBackend('apiAddPerson', withVaultPinArgs_([name, phone]))
       .then((res) => {
         if (!res || !res.ok) {
           showToast(res ? res.error : 'تعذر الإضافة', 'error');
@@ -2063,7 +2502,7 @@
       delHist = confirm(`يوجد ${pObj.totalCount} حركة مسجلة باسم "${personName}".\nاضغط OK لحذف حركاته نهائياً، أو Cancel لإبقاء حركاته في الأرشيف وإخفاء الشخص فقط من الواجهة.`);
     }
 
-    callBackend('apiDeletePerson', [personName, delHist])
+    callBackend('apiDeletePerson', withVaultPinArgs_([personName, delHist]))
       .then((res) => {
         if (res && res.ok) {
           showToast(`تم حذف "${personName}" من الواجهة`, 'success');
@@ -2161,7 +2600,7 @@
 
   function deletePersonEntryFlow(pId) {
     if (!confirm(`هل تريد حذف حركة الشخص (${pId})؟ (سيتم أيضاً حذف المعاملة المرتبطة بها إن وُجدت)`)) return;
-    callBackend('apiDeletePersonEntry', [pId])
+    callBackend('apiDeletePersonEntry', withVaultPinArgs_([pId]))
       .then((res) => {
         if (res && res.ok) {
           showToast('تم حذف الحركة ' + pId + ' ومزامنة الشيت', 'success');
@@ -2324,7 +2763,7 @@
     const person = document.getElementById('pplFilterSelect').value;
     if (!person || person === 'الكل') return;
     if (!confirm(`هل تم تصفية الحساب مع "${person}" وتريد أرشفة دورته الحالية ليبدأ الرصيد من الصفر؟`)) return;
-    callBackend('apiSettlePerson', [person, 'تسوية من المنصة'])
+    callBackend('apiSettlePerson', withVaultPinArgs_([person, 'تسوية من المنصة']))
       .then((res) => {
         if (res && res.ok) {
           showToast(`تمت تسوية ${res.settledCount} حركة مع ${person}`, 'success');
@@ -2787,7 +3226,7 @@
 
   function syncArchiveToWallets() {
     showToast('جاري مزامنة وتنسيق أرشيف الأجنبي وتحديث المحافظ...', '');
-    callBackend('apiSyncWalletsFromArchive', [])
+    callBackend('apiSyncWalletsFromArchive', withVaultPinArgs_([]))
       .then((res) => {
         if (res && res.ok) {
           showToast('✅ ' + (res.message || 'تمت المزامنة بنجاح'), 'success');
@@ -2881,7 +3320,7 @@
 
   function runBackfillRates() {
     showToast('جاري البحث عن الأسعار المفقودة...', '');
-    callBackend('apiBackfillRates', [])
+    callBackend('apiBackfillRates', withVaultPinArgs_([]))
       .then((res) => {
         showToast(`تم تحديث ${res ? res.updated : 0} معاملة بنجاح!`, 'success');
         if (res && res.freshData) applyServerDataSnapshot(res.freshData, false, false);
