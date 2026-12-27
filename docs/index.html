@@ -82,6 +82,9 @@
     display: flex;
     align-items: center;
     gap: 10px;
+    touch-action: manipulation;
+    user-select: none;
+    -webkit-user-select: none;
   }
   .brand-title {
     font-size: 1.15rem;
@@ -1268,7 +1271,7 @@
       <div id="vaultUnlockFields">
         <div class="field" style="margin-bottom:10px;">
           <label for="vaultPinInput">الرمز السري</label>
-          <input type="password" id="vaultPinInput" dir="ltr" placeholder="أدخل الرمز..." onkeydown="if(event.key==='Enter') submitVaultModal()" />
+          <input type="password" id="vaultPinInput" dir="ltr" autocomplete="off" placeholder="أدخل الرمز (يُفتح تلقائياً)..." oninput="onVaultPinInput()" onkeydown="if(event.key==='Enter') submitVaultModal(false)" />
         </div>
       </div>
       <div id="vaultSetupFields" style="display:none;">
@@ -2239,6 +2242,8 @@ function shiftDateSafe_(dateStr, deltaDays) {
   let isFlushingOfflineQueue = false;
   let brandTapTimestamps = [];
   let vaultIdleTimer = null;
+  let vaultAutoTimer = null;
+  let vaultAutoSeq = 0;
   let vaultModalMode = 'unlock';
   let vaultHiddenSince = 0;
 
@@ -2818,9 +2823,9 @@ function shiftDateSafe_(dateStr, deltaDays) {
 
   function handleSecretBrandTap() {
     const now = Date.now();
-    brandTapTimestamps = brandTapTimestamps.filter((t) => now - t < 2600);
+    brandTapTimestamps = brandTapTimestamps.filter((t) => now - t < 650);
     brandTapTimestamps.push(now);
-    if (brandTapTimestamps.length >= 6) {
+    if (brandTapTimestamps.length >= 2) {
       brandTapTimestamps = [];
       openVaultAccessFlow();
     }
@@ -2853,7 +2858,15 @@ function shiftDateSafe_(dateStr, deltaDays) {
     const errEl = document.getElementById('vaultModalError');
     const btn = document.getElementById('btnVaultSubmit');
 
-    if (errEl) errEl.textContent = '';
+    if (errEl) {
+      errEl.style.color = 'var(--danger)';
+      errEl.textContent = '';
+    }
+    if (vaultAutoTimer) {
+      clearTimeout(vaultAutoTimer);
+      vaultAutoTimer = null;
+    }
+    vaultAutoSeq++;
     ['vaultPinInput', 'vaultCurrentPinInput', 'vaultNewPinInput', 'vaultConfirmPinInput'].forEach((id) => {
       const el = document.getElementById(id);
       if (el) el.value = '';
@@ -2861,7 +2874,7 @@ function shiftDateSafe_(dateStr, deltaDays) {
 
     if (vaultModalMode === 'unlock') {
       if (title) title.textContent = '🔐 دخول المنطقة الخاصة';
-      if (desc) desc.textContent = 'أدخل الرمز السري لفتح القسم المخفي (لا يُحفظ على الجهاز ويزول عند الإغلاق).';
+      if (desc) desc.textContent = 'أدخل الرمز السري — سيفتح تلقائياً فور إتمام كتابته (ولا يُحفظ على الجهاز).';
       if (unlockBox) unlockBox.style.display = 'block';
       if (setupBox) setupBox.style.display = 'none';
       if (btn) btn.textContent = '🔓 فتح';
@@ -2888,31 +2901,77 @@ function shiftDateSafe_(dateStr, deltaDays) {
   }
 
   function closeVaultModal() {
+    if (vaultAutoTimer) {
+      clearTimeout(vaultAutoTimer);
+      vaultAutoTimer = null;
+    }
+    vaultAutoSeq++;
     const modal = document.getElementById('vaultUnlockModal');
     if (modal) modal.style.display = 'none';
   }
 
-  function submitVaultModal() {
+  function onVaultPinInput() {
+    if (vaultModalMode !== 'unlock') return;
+    const errEl = document.getElementById('vaultModalError');
+    if (errEl) {
+      errEl.style.color = 'var(--danger)';
+      errEl.textContent = '';
+    }
+    if (vaultAutoTimer) {
+      clearTimeout(vaultAutoTimer);
+      vaultAutoTimer = null;
+    }
+    const val = (document.getElementById('vaultPinInput').value || '').trim();
+    if (val.length < 4) return;
+    vaultAutoTimer = setTimeout(() => {
+      vaultAutoTimer = null;
+      submitVaultModal(true);
+    }, 420);
+  }
+
+  function submitVaultModal(isAuto) {
     const errEl = document.getElementById('vaultModalError');
     const btn = document.getElementById('btnVaultSubmit');
-    if (errEl) errEl.textContent = '';
+    if (errEl) {
+      errEl.style.color = 'var(--danger)';
+      errEl.textContent = '';
+    }
 
     if (vaultModalMode === 'unlock') {
+      if (vaultAutoTimer) {
+        clearTimeout(vaultAutoTimer);
+        vaultAutoTimer = null;
+      }
       const pin = (document.getElementById('vaultPinInput').value || '').trim();
       if (!pin) {
-        if (errEl) errEl.textContent = 'أدخل الرمز السري أولاً.';
+        if (!isAuto && errEl) errEl.textContent = 'أدخل الرمز السري أولاً.';
         return;
       }
-      if (btn) { btn.disabled = true; btn.textContent = '⏳ جاري التحقق...'; }
+      const reqSeq = ++vaultAutoSeq;
+      if (isAuto) {
+        if (errEl) {
+          errEl.style.color = 'var(--muted)';
+          errEl.textContent = '⏳ جاري التحقق...';
+        }
+      } else if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳ جاري التحقق...';
+      }
       callBackend('apiUnlockVault', [pin, false])
         .then((res) => {
+          if (reqSeq !== vaultAutoSeq) return;
+          const curVal = (document.getElementById('vaultPinInput').value || '').trim();
+          if (curVal !== pin) return;
           if (btn) { btn.disabled = false; btn.textContent = '🔓 فتح'; }
           if (res && res.needsSetup) {
             openVaultModal('setup');
             return;
           }
           if (!res || !res.ok || !res.data) {
-            if (errEl) errEl.textContent = (res && res.error) || 'الرمز غير صحيح.';
+            if (errEl) {
+              errEl.style.color = 'var(--danger)';
+              errEl.textContent = (res && res.error) || 'الرمز غير صحيح.';
+            }
             return;
           }
           APP_STATE.vaultUnlocked = true;
@@ -2924,8 +2983,12 @@ function shiftDateSafe_(dateStr, deltaDays) {
           showToast('🔓 تم فتح المنطقة الخاصة مؤقتاً في الذاكرة', 'success');
         })
         .catch((err) => {
+          if (reqSeq !== vaultAutoSeq) return;
           if (btn) { btn.disabled = false; btn.textContent = '🔓 فتح'; }
-          if (errEl) errEl.textContent = err.message;
+          if (errEl) {
+            errEl.style.color = 'var(--danger)';
+            errEl.textContent = err.message;
+          }
         });
       return;
     }

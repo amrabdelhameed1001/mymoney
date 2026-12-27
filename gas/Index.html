@@ -581,7 +581,7 @@
       <div id="vaultUnlockFields">
         <div class="field" style="margin-bottom:10px;">
           <label for="vaultPinInput">الرمز السري</label>
-          <input type="password" id="vaultPinInput" dir="ltr" placeholder="أدخل الرمز..." onkeydown="if(event.key==='Enter') submitVaultModal()" />
+          <input type="password" id="vaultPinInput" dir="ltr" autocomplete="off" placeholder="أدخل الرمز (يُفتح تلقائياً)..." oninput="onVaultPinInput()" onkeydown="if(event.key==='Enter') submitVaultModal(false)" />
         </div>
       </div>
       <div id="vaultSetupFields" style="display:none;">
